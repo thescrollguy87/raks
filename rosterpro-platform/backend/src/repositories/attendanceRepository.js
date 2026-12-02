@@ -19,6 +19,13 @@ function findById(id) {
 // reusing rosterRepo.getRosterGrid, which fetches every staff member's
 // whole month; a punch only ever needs one person's one day.
 function findScheduledShift(userId, stationId, date) {
+  // Roster.stationId is a required scalar — Prisma's generated filter
+  // rejects `null` outright (PrismaClientValidationError, not a normal
+  // "no match"), so a caller whose own account has no station assigned
+  // (User.stationId is optional) must short-circuit here instead of
+  // passing stationId straight into the nested roster filter. Such a user
+  // can't have a station-scoped scheduled shift anyway.
+  if (!stationId) return Promise.resolve(null);
   return prisma.shiftAssignment.findFirst({
     where: { userId, shiftDate: date, deletedAt: null, roster: { stationId, deletedAt: null } },
     select: {
@@ -34,6 +41,7 @@ function findScheduledShift(userId, stationId, date) {
 // (not just one day) needs "what was scheduled" (the daily overview /
 // monthly register), to avoid a query per day.
 function findScheduledShiftsForRange(userId, stationId, from, to) {
+  if (!stationId) return Promise.resolve([]); // see findScheduledShift's note on Roster.stationId being non-nullable
   return prisma.shiftAssignment.findMany({
     where: { userId, shiftDate: { gte: from, lte: to }, deletedAt: null, roster: { stationId, deletedAt: null } },
     select: {

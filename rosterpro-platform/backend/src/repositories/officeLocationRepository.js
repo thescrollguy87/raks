@@ -47,6 +47,12 @@ function list({ stationId, stationIdIn }) {
 // need for the fuller list() shape (which supports airline-wide callers)
 // when all a punch ever needs is "every live geofence at MY station".
 function listActiveForStation(stationId) {
+  // stationId is required on OfficeLocation, so Prisma's generated filter
+  // rejects `null` outright rather than just matching nothing — a caller
+  // whose own account has no station assigned (User.stationId is
+  // optional) must short-circuit here instead (see the identical note in
+  // attendanceRepository.js's findScheduledShift).
+  if (!stationId) return Promise.resolve([]);
   return prisma.officeLocation.findMany({
     where: { stationId, isActive: true, deletedAt: null },
   });
