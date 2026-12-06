@@ -166,6 +166,33 @@ export default function RosterImportWizard({ stationId, monthKey, onClose, onImp
               <SummaryChip label="Unchanged" value={commitResult.unchangedCount} tone="neutral" />
               <SummaryChip label="Failed" value={commitResult.failedCount} tone={commitResult.failedCount ? "red" : "neutral"} />
             </div>
+
+            {commitResult.failedCount > 0 && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700 }}>
+                    {commitResult.failedCount} row{commitResult.failedCount === 1 ? "" : "s"} could not be imported
+                  </div>
+                  <button className="btn btn-ghost btn-sm" onClick={handleDownloadErrors}>⬇ Download Error Report</button>
+                </div>
+                {validation?.errors?.length > 0 ? (
+                  <div style={{ maxHeight: 220, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+                    {validation.errors.slice(0, 100).map((e, i) => (
+                      <div key={i} style={{ fontSize: 10, padding: "5px 7px", borderRadius: 5, background: e.severity === "ERROR" ? "rgba(229,57,53,.08)" : "rgba(255,179,0,.1)" }}>
+                        <strong>Row {e.rowNumber}</strong> · {e.field}: "{e.value}" — {e.message}
+                        {e.suggestion && <div style={{ color: "var(--text-dim)" }}>→ {e.suggestion}</div>}
+                      </div>
+                    ))}
+                    {validation.errors.length > 100 && <div style={{ fontSize: 10, color: "var(--text-dim)" }}>… +{validation.errors.length - 100} more (see full report)</div>}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                    Download the error report above for the row-by-row reason each one failed.
+                  </div>
+                )}
+              </div>
+            )}
+
             <div style={{ fontSize: 10, color: "var(--text-dim)", marginBottom: 14 }}>
               A version checkpoint of the roster was created before this import — see Roster History to view or restore it.
             </div>
