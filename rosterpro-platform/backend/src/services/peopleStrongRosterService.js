@@ -10,14 +10,19 @@ const { PEOPLESTRONG_SHIFT_LIST } = require("../data/peopleStrongShiftList");
 // (ordinary leave / training / deputation) all collapse onto the same "19
 // Shift" admin slot per explicit instruction — PeopleStrong has no concept
 // of "why" someone wasn't on a real line shift, just that they weren't.
+//
+// Updated 2026-12-08 to the revised Shift_List template: the "M&E 6/2
+// Blr/Bom M/A/N" and bare "19  Shift" labels these used to point at were
+// dropped from the revised dropdown entirely (only their "_New"-suffixed
+// replacements remain) — see peopleStrongShiftList.js's own header note.
 const SHIFT_LABEL_BY_CODE = {
-  M: "M&E 6/2 Blr/Bom M (0630-1400)",
-  A: "M&E 6/2 Blr/Bom A (1330-2130)",
-  N: "M&E 6/2 Blr/Bom N (2100-0700)",
+  M: "M&E 6/2 M (0630-1400)_New",
+  A: "M&E 6/2 A (1330-2130)_New",
+  N: "M&E 6/2 N (2100-0700)_New",
   O: "Weekly Off",
-  L: "19  Shift (09:00 - 17:30)",
-  TRG: "19  Shift (09:00 - 17:30)",
-  D: "19  Shift (09:00 - 17:30)",
+  L: "19  Shift (09:00 - 17:30)_New",
+  TRG: "19  Shift (09:00 - 17:30)_New",
+  D: "19  Shift (09:00 - 17:30)_New",
 };
 
 // Same B1/B2/CM/NCS/STO grouping order the Staff Registry and Roster grid

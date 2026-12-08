@@ -29,9 +29,9 @@ describe("peopleStrongRosterService.buildPeopleStrongRosterData", () => {
     expect(dayLabels[dayLabels.length - 1]).toBe("30/11/2026");
     expect(staff).toHaveLength(1);
     expect(staff[0].cells.slice(0, 4)).toEqual([
-      "M&E 6/2 Blr/Bom M (0630-1400)",
-      "M&E 6/2 Blr/Bom A (1330-2130)",
-      "M&E 6/2 Blr/Bom N (2100-0700)",
+      "M&E 6/2 M (0630-1400)_New",
+      "M&E 6/2 A (1330-2130)_New",
+      "M&E 6/2 N (2100-0700)_New",
       "Weekly Off",
     ]);
     expect(warnings).toHaveLength(0);
@@ -54,7 +54,7 @@ describe("peopleStrongRosterService.buildPeopleStrongRosterData", () => {
     const { staff } = await peopleStrongRosterService.buildPeopleStrongRosterData("station-1", "2026-11");
 
     expect(staff[0].cells.slice(0, 3)).toEqual([
-      "19  Shift (09:00 - 17:30)", "19  Shift (09:00 - 17:30)", "19  Shift (09:00 - 17:30)",
+      "19  Shift (09:00 - 17:30)_New", "19  Shift (09:00 - 17:30)_New", "19  Shift (09:00 - 17:30)_New",
     ]);
   });
 
@@ -197,7 +197,7 @@ describe("peopleStrongRosterService.generatePeopleStrongRosterExcel", () => {
     expect(main.getCell(1, 2).value).toBe("Employee Name");
     expect(main.getCell(1, 3).value).toBe("01/11/2026");
     expect(main.getCell(2, 1).value).toBe("700577");
-    expect(main.getCell(2, 3).value).toBe("M&E 6/2 Blr/Bom M (0630-1400)");
+    expect(main.getCell(2, 3).value).toBe("M&E 6/2 M (0630-1400)_New");
     expect(main.getCell(3, 3).value).toBe(""); // Stores Hand's unmapped "G"
 
     const shiftList = wb.getWorksheet("Shift_List");
@@ -206,6 +206,6 @@ describe("peopleStrongRosterService.generatePeopleStrongRosterExcel", () => {
 
     const dv = main.dataValidations.find("C2");
     expect(dv.type).toBe("list");
-    expect(dv.formulae[0]).toContain("Shift_List!$A$1:$A$294");
+    expect(dv.formulae[0]).toContain(`Shift_List!$A$1:$A$${PEOPLESTRONG_SHIFT_LIST.length}`);
   });
 });
