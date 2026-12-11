@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Experimental roster optimizer for RosterPro's "Try Optimized" generation
+mode (see rosterGenerationService.js's generateOptimizedRoster).
+
+Scope, deliberately narrower than the main heuristic generator
+(rosterGenerationAlgorithm.js) for this first version: solves ONLY the
+categories that have at least one enabled Mandatory Minimum Coverage rule
+(typically B1/B2) — the "non-negotiable floor" problem the station admin
+reported the existing heuristic struggling to close cleanly. Everyone else
+(CM/NCS/STO, or any category with no mandatory floor configured) is handled
+by the existing heuristic as before; see generateOptimizedRoster's own
+comment for how the two results get merged back into one roster.
+
+Deliberately NOT modeled here (all handled only by the existing heuristic,
+not this experimental mode):
+  - Named Staff Allocation patterns / Cycle Start Day — every staff member
+    passed to this solver is treated as fully flexible among M/A/N/O. If
+    your B1/B2 team has hand-built patterns you want respected as a
+    preference (not just a hard floor), this mode will not honour them.
+  - Flight-schedule-driven advisory workload sizing for CM/NCS.
+  - secondaryCategories dual-qualification credit.
+  - "General"/admin-type shift codes (e.g. a Station I/C's mostly-General
+    pattern) — this solver's domain for every included staff member is
+    exactly {M, A, N, O} plus whatever real leave/deputation/blocked days
+    are fixed inputs.
+
+Hard rules enforced, matching rosterGenerationAlgorithm.js exactly (see that
+file's own comments for the authoritative definitions this mirrors):
+  - MIN_REST_HOURS = 11 between any two real working shifts, using each
+    shift code's actual start/end time (not hardcoded to M/A/N only).
+  - MAX_CONSECUTIVE_DUTY_DAYS = 6.
+  - MAX_WEEKLY_HOURS = 48 in any rolling 7-day window.
+  - Exactly 2 consecutive Night shifts forces the NEXT TWO days to be O
+    (not just "no 3rd night in a row" — the real rule forces a full
+    2-day rest, which this mirrors as two separate implications, same as
+    rosterGenerationAlgorithm.js's own "after 2N -> OFF" / "2nd mandatory
+    OFF day" pair of checks).
+  - Mandatory Minimum Coverage (one slack variable per category/shift/day,
+    heavily penalized in the objective — never a hard constraint, so a
+    genuinely impossible day is reported as a best-effort shortfall
+    instead of making the whole solve infeasible).
+
+Input: a single JSON object on stdin (see parse_input below for the exact
+shape rosterGenerationService.js sends). Output: a single JSON object on
+stdout — {"status": "...", "assignments": [...], "unmetMandatory": [...],
+"solveTimeSeconds": ...} — or a JSON {"error": "..."} with a non-zero exit
+code if the input can't be solved at all (e.g. a contradiction in the fixed
+leave data itself).
+"""
+import json
+import sys
+
+from ortools.sat.python import cp_model
+
+CODES = ["M", "A", "N", "O"]
+WORK_CODES = ("M", "A", "N")
+MIN_REST_HOURS = 11.0
+MAX_CONSECUTIVE_DUTY_DAYS = 6
+MAX_WEEKLY_HOURS = 48.0
+MAX_SOLVE_SECONDS = 20.0
+
+
+def parse_hhmm_range(timing):
+    s, e = timing.split("-")
+    sh, sm = (int(x) for x in s.split(":"))
+    eh, em = (int(x) for x in e.split(":"))
+    start = sh * 60 + sm
+    end = eh * 60 + em
+    crosses = end <= start
+    return start, end, crosses
+
+
+def rest_gap_hours(prev_code, next_code, timing_by_code):
+    if prev_code not in timing_by_code or next_code not in timing_by_code:
+        return 999.0
+    p_start, p_end, p_cross = parse_hhmm_range(timing_by_code[prev_code])
+    n_start, n_end, n_cross = parse_hhmm_range(timing_by_code[next_code])
+    prev_end_abs = p_end + (1440 if p_cross else 0)
+    next_start_abs = n_start + 1440
+    return (next_start_abs - prev_end_abs) / 60.0
+
+
+def net_hours(code, timing_by_code):
+    if code not in timing_by_code:
+        return 0.0
+    start, end, crosses = parse_hhmm_range(timing_by_code[code])
+    total = (end + 1440 - start) if crosses else (end - start)
+    return total / 60.0
+
+
+def solve(data):
+    n_days = data["nDays"]
+    staff = data["staff"]  # [{id, category}]
+    shift_timing = data["shiftTiming"]  # {"M": "06:30-14:00", ...} — real start-end for M/A/N at this station
+    mandatory = data["mandatoryCoverage"]  # {"B1": {"M": {"enabled": true, "min": 1}, ...}, ...}
+    fixed_days = data.get("fixedDays", {})  # {"<userIdx>": {"<day0>": "L"}} — pre-resolved non-M/A/N/O codes (leave/deputation/blocked/trainingPending)
+    tail_by_user = data.get("tailByUser", {})  # {"<userIdx>": ["M", "A", ...]} — real last up-to-3 days of the PREVIOUS month, most-recent first; only present when continueFromPrevious
+
+    timing_by_code = {c: shift_timing[c] for c in WORK_CODES if c in shift_timing}
+    hours_by_code = {c: net_hours(c, timing_by_code) for c in timing_by_code}
+    # Half-hour integer units, matching the experiment this is based on — CP-SAT needs integers.
+    hours_units = {c: int(round(hours_by_code[c] * 2)) for c in hours_by_code}
+
+    legal_pairs = set()
+    for p in CODES:
+        for q in CODES:
+            if p == "O" or q == "O":
+                legal_pairs.add((p, q))
+                continue
+            if rest_gap_hours(p, q, timing_by_code) >= MIN_REST_HOURS:
+                legal_pairs.add((p, q))
+
+    model = cp_model.CpModel()
+    n = len(staff)
+
+    x = {}  # x[(i, d, c)] only exists for free (non-fixed) (i, d)
+    fixed = {}  # (i, d) -> code string, for every day that's NOT free
+    for i in range(n):
+        user_fixed = fixed_days.get(str(i), {})
+        for d in range(n_days):
+            code = user_fixed.get(str(d))
+            if code is not None:
+                fixed[(i, d)] = code
+                continue
+            for c in CODES:
+                x[(i, d, c)] = model.NewBoolVar(f"x_{i}_{d}_{c}")
+            model.AddExactlyOne(x[(i, d, c)] for c in CODES)
+
+    def choice_var(i, d, c):
+        """Returns 1/0 (python int) for a fixed day, or the BoolVar for a free day."""
+        f = fixed.get((i, d))
+        if f is not None:
+            return 1 if f == c else 0
+        return x[(i, d, c)]
+
+    def working_expr(i, d):
+        f = fixed.get((i, d))
+        if f is not None:
+            return 1 if f in WORK_CODES else 0
+        return sum(x[(i, d, c)] for c in WORK_CODES)
+
+    def hours_expr(i, d):
+        f = fixed.get((i, d))
+        if f is not None:
+            return hours_units.get(f, 0)
+        return sum(x[(i, d, c)] * hours_units.get(c, 0) for c in WORK_CODES)
+
+    # --- Mandatory coverage: minimize unmet slots, never a hard constraint ---
+    slack_vars = []
+    slack_meta = []
+    for cat, by_shift in mandatory.items():
+        members = [i for i in range(n) if staff[i]["category"] == cat]
+        if not members:
+            continue
+        for shift, cfg in by_shift.items():
+            if not cfg.get("enabled") or shift not in WORK_CODES:
+                continue
+            min_count = max(1, int(cfg.get("min", 1)))
+            for d in range(n_days):
+                terms = [choice_var(i, d, shift) for i in members]
+                int_terms = [t for t in terms if isinstance(t, int)]
+                var_terms = [t for t in terms if not isinstance(t, int)]
+                slack = model.NewIntVar(0, min_count, f"gap_{cat}_{shift}_{d}")
+                model.Add(sum(var_terms) + sum(int_terms) + slack >= min_count)
+                slack_vars.append(slack)
+                slack_meta.append({"category": cat, "shift": shift, "day": d})
+
+    # --- Rest gap between consecutive days (including a REAL previous-month tail, when given) ---
+    for i in range(n):
+        tail = tail_by_user.get(str(i))
+        if tail:
+            # tail[0] is the real previous month's LAST day; day 0 of this month follows it.
+            prev_code = tail[0]
+            if prev_code in WORK_CODES:
+                for c in CODES:
+                    if (prev_code, c) not in legal_pairs:
+                        v = choice_var(i, 0, c)
+                        if isinstance(v, int):
+                            if v == 1:
+                                raise ValueError(f"infeasible: tail forces illegal day-0 code for staff {i}")
+                        else:
+                            model.Add(v == 0)
+        for d in range(n_days - 1):
+            for pc in CODES:
+                for nc in CODES:
+                    if (pc, nc) in legal_pairs:
+                        continue
+                    pv = choice_var(i, d, pc)
+                    nv = choice_var(i, d + 1, nc)
+                    if isinstance(pv, int) and isinstance(nv, int):
+                        if pv == 1 and nv == 1:
+                            raise ValueError(f"infeasible fixed pair for staff {i} days {d}-{d+1}")
+                        continue
+                    if isinstance(pv, int):
+                        if pv == 1:
+                            model.Add(nv == 0)
+                    elif isinstance(nv, int):
+                        if nv == 1:
+                            model.Add(pv == 0)
+                    else:
+                        model.AddBoolOr([pv.Not(), nv.Not()])
+
+    # --- Exactly 2 consecutive nights forces the next TWO days to O (real tail included) ---
+    def night_var(i, d):
+        return choice_var(i, d, "N")
+
+    for i in range(n):
+        tail = tail_by_user.get(str(i))
+        tail_codes = [tail[0], tail[1]] if tail and len(tail) > 1 else (tail[:1] if tail else [])
+        # position -2, -1 relative to day 0 = tail[1], tail[0]
+        extended = list(reversed(tail_codes)) if tail_codes else []  # [day -2, day -1] oldest-first, best effort
+
+        def code_at(pos):
+            """pos is a day index possibly negative (into the real tail)."""
+            if pos >= 0:
+                return None  # handled as a variable, not a fixed lookup, below
+            idx = -pos - 1  # pos=-1 -> idx0 (tail[0] = most recent real day), pos=-2 -> idx1
+            if tail and idx < len(tail):
+                return tail[idx]
+            return None
+
+        for d in range(-2, n_days - 2):
+            # window is days [d, d+1] both Night -> day d+2 forced O, day d+3 forced O
+            c0 = code_at(d) if d < 0 else None
+            c1 = code_at(d + 1) if d + 1 < 0 else None
+            v0 = 1 if c0 == "N" else (0 if c0 is not None else (night_var(i, d) if 0 <= d < n_days else 0))
+            v1 = 1 if c1 == "N" else (0 if c1 is not None else (night_var(i, d + 1) if 0 <= d + 1 < n_days else 0))
+            for off, target_day in ((2, d + 2), (3, d + 3)):
+                if not (0 <= target_day < n_days):
+                    continue
+                if fixed.get((i, target_day)) is not None:
+                    continue  # a real fixed leave/deputation day already satisfies "not working"
+                force_o = x[(i, target_day, "O")]
+                if isinstance(v0, int) and isinstance(v1, int):
+                    if v0 == 1 and v1 == 1:
+                        model.Add(force_o == 1)
+                    continue
+                if isinstance(v0, int) and v0 == 0:
+                    continue
+                if isinstance(v1, int) and v1 == 0:
+                    continue
+                b = model.NewBoolVar(f"nn_{i}_{d}")
+                if isinstance(v0, int):
+                    model.Add(b <= v1)
+                elif isinstance(v1, int):
+                    model.Add(b <= v0)
+                else:
+                    model.AddMultiplicationEquality(b, [v0, v1])
+                model.Add(force_o == 1).OnlyEnforceIf(b)
+
+    # --- Max 6 consecutive working days (real tail included) ---
+    for i in range(n):
+        tail = tail_by_user.get(str(i), [])
+        tail_working = [1 if (len(tail) > k and tail[k] in WORK_CODES) else 0 for k in range(min(len(tail), MAX_CONSECUTIVE_DUTY_DAYS))]
+        # tail_working[0] = yesterday (real prev month last day), etc., most-recent-first
+        for start in range(-MAX_CONSECUTIVE_DUTY_DAYS, n_days - MAX_CONSECUTIVE_DUTY_DAYS):
+            window_terms = []
+            skip = False
+            for dd in range(start, start + MAX_CONSECUTIVE_DUTY_DAYS + 1):
+                if dd < 0:
+                    idx = -dd - 1
+                    if idx < len(tail_working):
+                        window_terms.append(tail_working[idx])
+                    else:
+                        skip = True  # no real tail data this far back — don't guess, skip this window
+                        break
+                else:
+                    window_terms.append(working_expr(i, dd))
+            if skip or not window_terms:
+                continue
+            int_terms = [t for t in window_terms if isinstance(t, int)]
+            var_terms = [t for t in window_terms if not isinstance(t, int)]
+            if sum(int_terms) > MAX_CONSECUTIVE_DUTY_DAYS:
+                raise ValueError(f"infeasible: real tail already exceeds the 6-consecutive-day cap for staff {i}")
+            model.Add(sum(var_terms) + sum(int_terms) <= MAX_CONSECUTIVE_DUTY_DAYS)
+
+    # --- Max 48h in any rolling 7-day window (real tail included) ---
+    for i in range(n):
+        tail = tail_by_user.get(str(i), [])
+        tail_hours = [hours_units.get(tail[k], 0) if k < len(tail) else None for k in range(7)]
+        for start in range(-6, n_days - 6):
+            window_terms = []
+            skip = False
+            for dd in range(start, start + 7):
+                if dd < 0:
+                    idx = -dd - 1
+                    if idx < len(tail_hours) and tail_hours[idx] is not None:
+                        window_terms.append(tail_hours[idx])
+                    else:
+                        skip = True
+                        break
+                else:
+                    window_terms.append(hours_expr(i, dd))
+            if skip or not window_terms:
+                continue
+            int_terms = [t for t in window_terms if isinstance(t, int)]
+            var_terms = [t for t in window_terms if not isinstance(t, int)]
+            model.Add(sum(var_terms) + sum(int_terms) <= int(MAX_WEEKLY_HOURS * 2))
+
+    # --- Objective: minimize mandatory shortfall (primary), then balance total working days (secondary) ---
+    total_working = [sum(working_expr(i, d) for d in range(n_days) if (i, d) not in fixed) for i in range(n)]
+    model.Minimize(sum(slack_vars) * 10000 + sum(total_working))
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
+    solver.parameters.num_search_workers = 8
+    status = solver.Solve(model)
+
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return {"status": solver.StatusName(status), "error": "No solution found within the time budget — the real leave/blocked-staff facts for this month may leave no valid arrangement at all for this category."}
+
+    assignments = []
+    for i in range(n):
+        for d in range(n_days):
+            f = fixed.get((i, d))
+            if f is not None:
+                continue  # the caller already knows about fixed (leave/deputation/blocked) days — only report the solver's own choices
+            chosen = next(c for c in CODES if solver.Value(x[(i, d, c)]))
+            assignments.append({"staffIndex": i, "day": d, "code": chosen})
+
+    unmet = []
+    for slack, meta in zip(slack_vars, slack_meta):
+        v = solver.Value(slack)
+        if v > 0:
+            unmet.append({**meta, "shortfall": v})
+
+    return {
+        "status": solver.StatusName(status),
+        "assignments": assignments,
+        "unmetMandatory": unmet,
+        "solveTimeSeconds": solver.WallTime(),
+    }
+
+
+def main():
+    raw = sys.stdin.read()
+    data = json.loads(raw)
+    try:
+        result = solve(data)
+    except ValueError as e:
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

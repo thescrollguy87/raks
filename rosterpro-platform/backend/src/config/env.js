@@ -102,5 +102,18 @@ module.exports = {
   // is completely unaffected either way.
   taskAllocationEnabled: process.env.TASK_ALLOCATION_ENABLED === "true",
 
+  // EXPERIMENTAL "Try Optimized" roster generation mode — see
+  // src/optimizer/optimizerClient.js and rosterGenerationService.js's
+  // generateOptimizedRoster. Requires python3 + the ortools package to
+  // actually be installed in this deployment (see
+  // src/optimizer/requirements.txt); when it isn't, or when an operator
+  // sets OPTIMIZER_ENABLED=false, requesting this mode fails with a clear
+  // 503 rather than crashing anything — every other generation mode is
+  // completely unaffected either way.
+  optimizer: {
+    enabled: process.env.OPTIMIZER_ENABLED !== "false",
+    pythonBin: process.env.OPTIMIZER_PYTHON_BIN || "python3",
+  },
+
   isProd,
 };

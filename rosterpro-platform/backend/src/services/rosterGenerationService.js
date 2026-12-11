@@ -20,6 +20,7 @@ const {
 const { checkHardRuleCompliance, computeSoftRuleScore } = require("../utils/ruleEngine");
 const { resolveAirlineId } = require("../utils/stationScope");
 const { shiftNetHours } = require("../utils/shiftHours");
+const { runOptimizer, toApiError } = require("../optimizer/optimizerClient");
 
 // Resolves a "YYYY-MM-DD" option into a 1-indexed day-of-month, validating
 // it actually falls within the month being generated — a fromDate/toDate
@@ -485,6 +486,12 @@ function buildStaffWithShifts(staff, assignments, nDays) {
 // "apply this exact previewed plan" path to keep in sync — a second call is
 // the apply.
 async function generateRoster(stationId, monthKey, actor, req, options = {}) {
+  // EXPERIMENTAL: routed to a completely separate function, never mixed into
+  // the logic below — every one of the three existing modes (off/strict/
+  // hybrid) is reached through this same entry point unchanged, exactly as
+  // before this option existed, for every caller that doesn't pass it.
+  if (options.useOptimizer) return generateOptimizedRoster(stationId, monthKey, actor, req, options);
+
   const { preview = false, continueFromPrevious = false, usePatterns = false, allowPatternOverride = false, applyLeave = true, aogBuffer = 0, fromDate, toDate } = options;
   const staff = await rosterRepo.getActiveStaffForGeneration(stationId);
   if (staff.length === 0) throw ApiError.badRequest("No active staff at this station to generate a roster for");
@@ -715,6 +722,251 @@ async function generateRoster(stationId, monthKey, actor, req, options = {}) {
     roster, staffCount: staff.length, blockedCount: blockedUserIds.length,
     assignmentCount: rows.length, violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis, manhours,
     regenWindow: isWindowed ? { fromDay: regenFromDay, toDay: regenToDay } : null,
+  };
+}
+
+// EXPERIMENTAL "Try Optimized" mode — see src/optimizer/cpSatSolver.py's own
+// header comment for the full scope and what it deliberately does NOT
+// model yet. Shape of what this does differently from generateRoster
+// above:
+//
+//   1. Any category with at least one ENABLED Mandatory Minimum Coverage
+//      rule (normally B1/B2 — read from the station's real, admin-
+//      configured WorkloadConfig, never hardcoded) is handed to a CP-SAT
+//      solver (optimizerClient.js) that searches for an arrangement
+//      closing every mandatory gap at once, instead of the existing
+//      algorithm's same-day-redistribution-then-flexi-pull sequence.
+//   2. Every OTHER category (no mandatory floor configured) is generated
+//      by calling buildRosterAssignments EXACTLY as "Patterns + Automatic"
+//      does today — same function, same rules, completely unaffected by
+//      whatever the solver decided for the other categories.
+//   3. The two results are merged into one `assignments` array and written
+//      through the exact same roster/version/audit path generateRoster
+//      uses, so a generated-by-optimizer roster is indistinguishable in
+//      structure from any other — same rosterId, same ShiftAssignment
+//      rows, same audit trail conventions.
+//
+// Deliberately a SEPARATE function rather than a refactor of generateRoster
+// above — a few dozen lines of overlap (manpower tally, write, version,
+// audit, response shape) are duplicated on purpose, so this experimental
+// path can never regress the three existing, already-relied-on modes by
+// sharing code with them. If this mode is ever removed, deleting this
+// function and its `useOptimizer` branch above restores generateRoster to
+// exactly what it was before.
+async function generateOptimizedRoster(stationId, monthKey, actor, req, options = {}) {
+  const { preview = false, continueFromPrevious = false, applyLeave = true, aogBuffer = 0 } = options;
+  const staff = await rosterRepo.getActiveStaffForGeneration(stationId);
+  if (staff.length === 0) throw ApiError.badRequest("No active staff at this station to generate a roster for");
+
+  let existingRoster = await rosterRepo.findRosterByStationAndMonth(stationId, monthKey);
+  const nDays = daysInMonth(monthKey);
+  const monthStart = dateAt(monthKey, 1);
+  const monthEnd = dateAt(monthKey, nDays);
+  const airlineId = await resolveAirlineId(actor, stationId);
+
+  const [leaves, complianceSummaries, shiftDefs, tailByUser, workloadContext] = await Promise.all([
+    leaveRepo.approvedLeaveForStaffInRange(staff.map(s => s.id), monthStart, monthEnd),
+    Promise.all(staff.map(s => complianceService.getComplianceSummary(s.id))),
+    rosterRepo.findAllShiftDefs(airlineId),
+    continueFromPrevious ? buildContinuationTails(stationId, monthKey, staff) : Promise.resolve(undefined),
+    buildWorkloadContext(stationId, monthKey, undefined, aogBuffer, airlineId),
+  ]);
+
+  if (applyLeave && leaves.length) await ensureLeaveShiftDefs(airlineId, leaves, shiftDefs);
+
+  const blockedUserIds = staff.filter((s, i) => complianceSummaries[i].isBlocked).map(s => s.id);
+  const trainingPendingUserIds = staff.filter(s => s.trainingPending).map(s => s.id);
+  const blockedUserIdSet = new Set(blockedUserIds);
+  const trainingPendingUserIdSet = new Set(trainingPendingUserIds);
+  const leaveByUserDay = applyLeave ? buildLeaveByUserDay(leaves, monthKey, nDays) : {};
+
+  const mandatoryCoverageConfig = workloadContext.mandatoryCoverageConfig;
+  const optimizedCategories = new Set(
+    Object.entries(mandatoryCoverageConfig || {})
+      .filter(([, byShift]) => Object.values(byShift).some(cfg => cfg?.enabled))
+      .map(([cat]) => cat)
+  );
+  const optimizedStaff = staff.filter(s => optimizedCategories.has(s.category));
+  const restStaff = staff.filter(s => !optimizedCategories.has(s.category));
+
+  let optimizedAssignments = [];
+  let unmetMandatory = [];
+
+  if (optimizedStaff.length) {
+    const shiftTiming = {};
+    ["M", "A", "N"].forEach(code => {
+      const def = shiftDefs.find(d => d.code === code);
+      if (def) shiftTiming[code] = `${def.startTime}-${def.endTime}`;
+    });
+    const missingTiming = ["M", "A", "N"].filter(c => !shiftTiming[c]);
+    if (missingTiming.length) {
+      throw ApiError.badRequest(`Cannot run the optimizer: shift code(s) not defined: ${missingTiming.join(", ")}.`);
+    }
+
+    // fixedDays[i][day] (0-indexed day) is every day the solver must NOT
+    // choose for itself — real leave/deputation (resolved to its own code,
+    // same as leaveCodeForType elsewhere), or a full-month block for anyone
+    // blocked by an expired compliance record or unpatterned
+    // trainingPending, mirroring buildRosterAssignments' own Step 2 exactly.
+    const fixedDays = {};
+    optimizedStaff.forEach((s, i) => {
+      const dayMap = {};
+      if (blockedUserIdSet.has(s.id) || trainingPendingUserIdSet.has(s.id)) {
+        for (let d = 0; d < nDays; d++) dayMap[d] = "O";
+      } else {
+        const leaveDays = leaveByUserDay[s.id];
+        if (leaveDays) for (const [day, leaveType] of leaveDays) dayMap[day - 1] = leaveCodeForType(leaveType);
+      }
+      if (Object.keys(dayMap).length) fixedDays[i] = dayMap;
+    });
+
+    const tailPayload = {};
+    if (continueFromPrevious && tailByUser) {
+      optimizedStaff.forEach((s, i) => {
+        const tail = tailByUser[s.id];
+        if (tail) tailPayload[i] = tail;
+      });
+    }
+
+    let solverResult;
+    try {
+      solverResult = await runOptimizer({
+        nDays,
+        staff: optimizedStaff.map(s => ({ id: s.id, category: s.category })),
+        shiftTiming,
+        mandatoryCoverage: mandatoryCoverageConfig,
+        fixedDays,
+        tailByUser: Object.keys(tailPayload).length ? tailPayload : undefined,
+      });
+    } catch (err) {
+      throw toApiError(err);
+    }
+    if (solverResult.error) {
+      throw ApiError.badRequest(`The optimizer could not find any valid arrangement for ${monthKey}: ${solverResult.error}`);
+    }
+
+    optimizedAssignments = solverResult.assignments.map(a => ({
+      userId: optimizedStaff[a.staffIndex].id, day: a.day + 1, code: a.code,
+    }));
+    // Re-attach the real leave/deputation/blocked days the solver was never
+    // asked to decide, so every optimized-category staff member has a code
+    // for every single day — same as the heuristic's own output always has.
+    optimizedStaff.forEach((s, i) => {
+      const dayMap = fixedDays[i];
+      if (!dayMap) return;
+      for (const [dayIdx, code] of Object.entries(dayMap)) {
+        optimizedAssignments.push({ userId: s.id, day: Number(dayIdx) + 1, code });
+      }
+    });
+
+    unmetMandatory = (solverResult.unmetMandatory || []).map(u => ({
+      day: u.day + 1, shift: u.shift, category: u.category, shortfall: u.shortfall,
+      issue: `${u.shortfall} ${u.category} short to cover ${u.shift} on day ${u.day + 1} (optimizer best-effort result)`,
+    }));
+  }
+
+  // Everyone else (no Mandatory Minimum Coverage rule enabled for their
+  // category) keeps today's best existing behavior — the same "Patterns +
+  // Automatic" logic "off" mode would never see, run only against this
+  // subset of staff, completely unaffected by whatever the solver decided.
+  let restAssignments = [], restViolations = [], restAdvisoryGaps = [], restFlexi = [];
+  if (restStaff.length) {
+    const patternByUser = await buildPatternByUser(stationId, restStaff, airlineId);
+    const shiftDefsByCode = Object.fromEntries(shiftDefs.map(d => [d.code, d.type]));
+    const shiftHoursByCode = Object.fromEntries(shiftDefs.map(d => [d.code, shiftNetHours(d)]));
+    const lmpmLockedUserIds = Object.keys(patternByUser || {});
+    // Strip out every category the optimizer already owns — restStaff has
+    // NONE of those staff in it, so handing buildRosterAssignments the
+    // unfiltered config would make it see "need 1 B1 on Morning, 0 B1 in
+    // the staff list I was given" and report a spurious 100%-missing
+    // violation for a category this call was never responsible for.
+    const restMandatoryCoverageConfig = Object.fromEntries(
+      Object.entries(mandatoryCoverageConfig || {}).filter(([cat]) => !optimizedCategories.has(cat))
+    );
+    const r = buildRosterAssignments({
+      staff: restStaff, nDays, leaveByUserDay, blockedUserIds, tailByUser, patternByUser,
+      shiftDefsByCode, shiftHoursByCode, shiftTimesByCode: workloadContext.ruleShiftDefsByCode,
+      mandatoryCoverageConfig: restMandatoryCoverageConfig, lmpmLockedUserIds, trainingPendingUserIds,
+      allowPatternOverrideForCoverage: true,
+      nightRestrictionRules: workloadContext.nightRestrictionRules,
+      staffGroupMembersByGroupId: workloadContext.staffGroupMembersByGroupId,
+      advisoryDemand: workloadContext.advisoryDemand,
+      absoluteDayAnchor: Math.round(monthStart.getTime() / 86400000),
+      regenFromDay: 1, regenToDay: nDays, lockedCodesByUserDay: undefined,
+    });
+    restAssignments = r.assignments;
+    restViolations = r.violations;
+    restAdvisoryGaps = r.advisoryGaps;
+    restFlexi = r.flexiAssignments;
+  }
+
+  const assignments = [...optimizedAssignments, ...restAssignments];
+  const violations = [...unmetMandatory, ...restViolations];
+  const advisoryGaps = restAdvisoryGaps;
+  const flexiAssignments = restFlexi;
+
+  const codeToId = Object.fromEntries(shiftDefs.map(d => [d.code, d.id]));
+  const missingCodes = [...new Set(assignments.map(a => a.code))].filter(c => !codeToId[c]);
+  if (missingCodes.length) {
+    throw ApiError.badRequest(`Cannot generate: shift code(s) not defined: ${missingCodes.join(", ")}. Seed the M/A/N/O/L/TRG/D shift definitions first.`);
+  }
+
+  const manpowerByShift = { M: {}, A: {}, N: {} };
+  for (const a of assignments) {
+    if (a.code !== "M" && a.code !== "A" && a.code !== "N") continue;
+    const cat = staff.find(s => s.id === a.userId)?.category || "NCS";
+    manpowerByShift[a.code][cat] = (manpowerByShift[a.code][cat] || 0) + 1;
+  }
+
+  // Same post-generation compliance/score panels every other mode shows —
+  // the optimizer doesn't respect named patterns at all, so nobody is
+  // "pattern locked" here (isPatternLocked always false), same as what
+  // "off" (Auto-distribute) mode already passes today.
+  const staffWithShifts = buildStaffWithShifts(staff, assignments, nDays);
+  const hardRuleViolations = checkHardRuleCompliance(
+    workloadContext.allRules, staffWithShifts, nDays, workloadContext.ruleShiftDefsByCode,
+    workloadContext.staffGroupMembersByGroupId, workloadContext.staffGroupNameById,
+  );
+  const softRuleScore = computeSoftRuleScore(
+    workloadContext.allRules, staffWithShifts, nDays, false, () => false, workloadContext.ruleShiftDefsByCode,
+    workloadContext.staffGroupMembersByGroupId, workloadContext.staffGroupNameById,
+  );
+  const analysis = { hardRuleViolations, softRuleScore, optimizerUsed: true, optimizedCategories: [...optimizedCategories] };
+
+  if (preview) {
+    return {
+      preview: true, staffCount: staff.length, blockedCount: blockedUserIds.length,
+      assignmentCount: assignments.length,
+      violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis,
+      existingRosterExists: !!existingRoster,
+      regenWindow: null,
+    };
+  }
+
+  let roster = existingRoster;
+  if (!roster) roster = await rosterRepo.createRoster(stationId, monthKey, actor.sub);
+  if (roster.isPublished) throw ApiError.forbidden("Roster is published — unpublish before regenerating");
+
+  if (existingRoster) {
+    await rosterVersionService.createVersion(roster.id, "Before optimizer-generated roster applied", actor, req);
+  }
+
+  const rows = assignments.map(a => ({
+    rosterId: roster.id, userId: a.userId, shiftDate: dateAt(monthKey, a.day),
+    shiftDefId: codeToId[a.code], note: null, actorId: actor.sub,
+  }));
+  await rosterRepo.bulkUpsertAssignments(rows);
+
+  await auditTrail.logActivity(
+    "Roster generated (experimental optimizer)",
+    `${stationId} — ${monthKey}: ${staff.length} staff, ${blockedUserIds.length} blocked, ${violations.length} critical gap(s) (optimized categories: ${[...optimizedCategories].join(", ") || "none"})`,
+    stationId, actor, req
+  );
+
+  return {
+    roster, staffCount: staff.length, blockedCount: blockedUserIds.length,
+    assignmentCount: rows.length, violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis,
+    regenWindow: null,
   };
 }
 

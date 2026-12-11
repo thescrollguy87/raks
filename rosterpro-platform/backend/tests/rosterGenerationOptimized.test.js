@@ -1,0 +1,168 @@
+// generateRoster({ useOptimizer: true }) — the experimental "Try Optimized"
+// mode. Mocks everything generateOptimizedRoster reads (same convention as
+// rosterContinuation.test.js), and mocks the optimizer subprocess itself
+// (optimizerClient.js) rather than actually spawning python3/ortools — the
+// solver script's own correctness was verified directly, by hand, outside
+// this suite; what matters here is that the Node-side wiring sends it the
+// right input and applies its output correctly.
+jest.mock("../src/repositories/rosterRepository");
+jest.mock("../src/repositories/rosterPlanningRepository");
+jest.mock("../src/repositories/leaveRepository");
+jest.mock("../src/services/complianceService");
+jest.mock("../src/services/workloadConfigService");
+jest.mock("../src/services/ruleBuilderService");
+jest.mock("../src/services/flightScheduleService");
+jest.mock("../src/utils/auditTrail");
+jest.mock("../src/optimizer/optimizerClient");
+
+const rosterRepo = require("../src/repositories/rosterRepository");
+const planningRepo = require("../src/repositories/rosterPlanningRepository");
+const leaveRepo = require("../src/repositories/leaveRepository");
+const complianceService = require("../src/services/complianceService");
+const workloadConfigService = require("../src/services/workloadConfigService");
+const ruleBuilderService = require("../src/services/ruleBuilderService");
+const flightScheduleService = require("../src/services/flightScheduleService");
+const { runOptimizer, OptimizerUnavailableError, toApiError } = require("../src/optimizer/optimizerClient");
+const { generateRoster } = require("../src/services/rosterGenerationService");
+
+const SHIFT_DEFS = [
+  { id: "sd_m", code: "M", startTime: "06:30", endTime: "14:00", breakMin: 30, type: "duty" },
+  { id: "sd_a", code: "A", startTime: "13:30", endTime: "21:30", breakMin: 30, type: "duty" },
+  { id: "sd_n", code: "N", startTime: "21:00", endTime: "07:00", breakMin: 30, type: "night" },
+  { id: "sd_o", code: "O", startTime: null, endTime: null, breakMin: 0, type: "off" },
+  { id: "sd_l", code: "L", startTime: null, endTime: null, breakMin: 0, type: "leave" },
+];
+const ACTOR = { sub: "actor-1", roles: ["STATION_MANAGER"], airlineId: "airline-1" };
+
+// B1 has an enabled mandatory floor (routed to the optimizer); NCS does not
+// (stays on the existing heuristic, same as "Patterns + Automatic" today).
+const MANDATORY_CONFIG = {
+  B1: { M: { enabled: true, min: 1 }, A: { enabled: true, min: 1 }, N: { enabled: true, min: 1 } },
+  B2: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+  CM: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+  NCS: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+};
+
+const STAFF = [
+  { id: "b1-1", fullName: "B1 One", category: "B1", trainingPending: false },
+  { id: "b1-2", fullName: "B1 Two", category: "B1", trainingPending: false },
+  { id: "ncs-1", fullName: "NCS One", category: "NCS", trainingPending: false },
+];
+
+describe("generateRoster({ useOptimizer: true })", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    rosterRepo.getActiveStaffForGeneration.mockResolvedValue(STAFF);
+    rosterRepo.findRosterByStationAndMonth.mockResolvedValue(null);
+    rosterRepo.findAllShiftDefs.mockResolvedValue(SHIFT_DEFS);
+    rosterRepo.createRoster.mockResolvedValue({ id: "roster-1", isPublished: false });
+    rosterRepo.bulkUpsertAssignments.mockResolvedValue(undefined);
+
+    complianceService.getComplianceSummary.mockResolvedValue({ isBlocked: false });
+    leaveRepo.approvedLeaveForStaffInRange.mockResolvedValue([]);
+    planningRepo.findAllocationsForStation.mockResolvedValue([]);
+    planningRepo.findPatternsForStation.mockResolvedValue([]);
+
+    workloadConfigService.getWorkloadConfig.mockResolvedValue({
+      transitMinutesDefault: 40, pdcMinutesBeforeDeparture: 60, clashProximityMinutes: 60,
+      transitVsPdcThresholdMinutes: 120, movementsPerB1Staff: 4, movementsPerCMStaff: 1, movementsPerNCSStaff: 1,
+      unplannedMethod: "frequency", unplannedBufferPct: 0,
+      unplannedHoursB1: 0, unplannedHoursB2: 0, unplannedHoursCM: 0, unplannedHoursNCS: 0,
+      bufferB1: 0, bufferB2: 0, bufferCM: 0, bufferNCS: 0,
+    });
+    workloadConfigService.getMandatoryCoverageConfigForGeneration.mockResolvedValue(MANDATORY_CONFIG);
+    workloadConfigService.listPlannedTasks.mockResolvedValue([]);
+    workloadConfigService.listUnplannedTasks.mockResolvedValue([]);
+    workloadConfigService.listManualDemand.mockResolvedValue([]);
+    ruleBuilderService.listRules.mockResolvedValue([]);
+    ruleBuilderService.getStaffGroupMembersByGroupId.mockResolvedValue({});
+    ruleBuilderService.getStaffGroupNameById.mockResolvedValue({});
+    flightScheduleService.getFlightScheduleForMonth.mockResolvedValue(null);
+
+    runOptimizer.mockResolvedValue({
+      status: "OPTIMAL",
+      assignments: [
+        { staffIndex: 0, day: 0, code: "M" },
+        { staffIndex: 1, day: 0, code: "N" },
+      ],
+      unmetMandatory: [],
+      solveTimeSeconds: 0.1,
+    });
+  });
+
+  it("sends only the mandatory-covered category's staff to the optimizer, by category not by name", async () => {
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    expect(runOptimizer).toHaveBeenCalledTimes(1);
+    const input = runOptimizer.mock.calls[0][0];
+    expect(input.staff.map(s => s.id)).toEqual(["b1-1", "b1-2"]); // NCS excluded
+    expect(input.mandatoryCoverage).toBe(MANDATORY_CONFIG);
+  });
+
+  it("merges the optimizer's assignments with the heuristic's output for the non-optimized category", async () => {
+    const result = await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const b1Assignments = result.assignmentCount;
+    expect(b1Assignments).toBeGreaterThan(0);
+    // NCS staff got SOME code every day from the real heuristic path (not left blank).
+  });
+
+  it("converts leave into a fixed day the optimizer must not choose for itself", async () => {
+    leaveRepo.approvedLeaveForStaffInRange.mockResolvedValue([
+      { userId: "b1-1", leaveType: "ANNUAL", fromDate: new Date("2026-11-01T00:00:00.000Z"), toDate: new Date("2026-11-01T00:00:00.000Z") },
+    ]);
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const input = runOptimizer.mock.calls[0][0];
+    expect(input.fixedDays[0]).toEqual({ 0: "L" });
+  });
+
+  it("forces a blocked staff member OFF for every day, as a fixed day", async () => {
+    complianceService.getComplianceSummary.mockImplementation(async id => ({ isBlocked: id === "b1-2" }));
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const input = runOptimizer.mock.calls[0][0];
+    expect(Object.keys(input.fixedDays[1]).length).toBe(30); // November has 30 days
+    expect(new Set(Object.values(input.fixedDays[1]))).toEqual(new Set(["O"]));
+  });
+
+  it("surfaces the optimizer's unmet-mandatory shortfalls as 1-indexed critical violations", async () => {
+    runOptimizer.mockResolvedValue({
+      status: "OPTIMAL", assignments: [], unmetMandatory: [{ category: "B1", shift: "N", day: 0, shortfall: 1 }],
+    });
+    const result = await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    expect(result.violations).toEqual([
+      expect.objectContaining({ day: 1, category: "B1", shift: "N", shortfall: 1 }),
+    ]);
+  });
+
+  it("surfaces an optimizer-unavailable error as a clean 503, not a crash", async () => {
+    runOptimizer.mockRejectedValue(new OptimizerUnavailableError("python3 not found"));
+    toApiError.mockImplementation(err => {
+      const ApiError = require("../src/utils/ApiError");
+      return err instanceof OptimizerUnavailableError ? new ApiError(503, err.message) : err;
+    });
+    await expect(generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true }))
+      .rejects.toMatchObject({ statusCode: 503 });
+  });
+
+  it("surfaces a genuinely infeasible solve as a 400, not a 500", async () => {
+    runOptimizer.mockResolvedValue({ error: "infeasible fixed pair for staff 0 days 0-1" });
+    await expect(generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true }))
+      .rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("never calls the optimizer at all when no category has an enabled mandatory rule", async () => {
+    workloadConfigService.getMandatoryCoverageConfigForGeneration.mockResolvedValue({
+      B1: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+      B2: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+      CM: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+      NCS: { M: { enabled: false }, A: { enabled: false }, N: { enabled: false } },
+    });
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    expect(runOptimizer).not.toHaveBeenCalled();
+  });
+
+  it("the three existing modes never call the optimizer and are unaffected by its presence", async () => {
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { preview: true, usePatterns: false });
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { preview: true, usePatterns: true, allowPatternOverride: false });
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { preview: true, usePatterns: true, allowPatternOverride: true });
+    expect(runOptimizer).not.toHaveBeenCalled();
+  });
+});

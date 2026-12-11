@@ -1356,6 +1356,14 @@ function GenerateTab({ stationId }) {
   const [patternMode, setPatternMode] = useState("strict");
   const usePatterns = patternMode !== "off";
   const allowPatternOverride = patternMode === "hybrid";
+  // EXPERIMENTAL: routes every category with an enabled Mandatory Minimum
+  // Coverage rule through a CP-SAT solver that searches for an arrangement
+  // closing every mandatory gap at once, instead of filling them one at a
+  // time — see rosterGenerationService.js's generateOptimizedRoster for the
+  // full scope. Every other category generates exactly as "Patterns +
+  // Automatic" would; picking this mode never changes what the other three
+  // modes do.
+  const useOptimizer = patternMode === "optimized";
   const [applyLeave, setApplyLeave] = useState(true);
   const [continueFromPrevious, setContinueFromPrevious] = useState(true);
   const [aogBuffer, setAogBuffer] = useState(2);
@@ -1364,10 +1372,12 @@ function GenerateTab({ stationId }) {
   // for monthKey (the backend 400s otherwise with a clear message): a
   // mid-month duty/leave/deputation change can be pushed through without
   // touching already-published or hand-edited days outside this window.
+  // Not yet supported by the experimental Optimized mode (see its own
+  // option tile below) — cleared whenever that mode is selected.
   const [regenFromDate, setRegenFromDate] = useState("");
   const [regenToDate, setRegenToDate] = useState("");
-  const regenOptions = { fromDate: regenFromDate || undefined, toDate: regenToDate || undefined };
-  const isWindowedRegen = !!(regenFromDate || regenToDate);
+  const regenOptions = useOptimizer ? {} : { fromDate: regenFromDate || undefined, toDate: regenToDate || undefined };
+  const isWindowedRegen = !useOptimizer && !!(regenFromDate || regenToDate);
   const [plan, setPlan] = useState(null);
   const [preview, setPreview] = useState(null);
   const [applied, setApplied] = useState(null);
@@ -1397,7 +1407,7 @@ function GenerateTab({ stationId }) {
     setAnalysisBusy(true);
     setError("");
     try {
-      const previewResult = await rosterApi.generateRoster(stationId, monthKey, { preview: true, continueFromPrevious, usePatterns, allowPatternOverride, applyLeave, aogBuffer, ...regenOptions });
+      const previewResult = await rosterApi.generateRoster(stationId, monthKey, { preview: true, continueFromPrevious, usePatterns, allowPatternOverride, useOptimizer, applyLeave, aogBuffer, ...regenOptions });
       setPreview(previewResult);
     } catch (err) { setError(err.message); } finally { setAnalysisBusy(false); }
   }
@@ -1409,7 +1419,7 @@ function GenerateTab({ stationId }) {
     try {
       const [planResult, previewResult] = await Promise.all([
         planningApi.getManpowerPlan(stationId, monthKey, aogBuffer),
-        rosterApi.generateRoster(stationId, monthKey, { preview: true, continueFromPrevious, usePatterns, allowPatternOverride, applyLeave, aogBuffer, ...regenOptions }),
+        rosterApi.generateRoster(stationId, monthKey, { preview: true, continueFromPrevious, usePatterns, allowPatternOverride, useOptimizer, applyLeave, aogBuffer, ...regenOptions }),
       ]);
       setPlan(planResult);
       setPreview(previewResult);
@@ -1426,7 +1436,7 @@ function GenerateTab({ stationId }) {
     setBusy(true);
     setError("");
     try {
-      const result = await rosterApi.generateRoster(stationId, monthKey, { continueFromPrevious, usePatterns, allowPatternOverride, applyLeave, aogBuffer, ...regenOptions });
+      const result = await rosterApi.generateRoster(stationId, monthKey, { continueFromPrevious, usePatterns, allowPatternOverride, useOptimizer, applyLeave, aogBuffer, ...regenOptions });
       setApplied(result);
       // The button itself promises "Apply → Open Shift Roster" — this is
       // that promise kept: land on the exact month just generated (Shift
@@ -1622,12 +1632,16 @@ function GenerateTab({ stationId }) {
           <div className="fg2" style={{ marginBottom: 4 }}>
             <div className="fg"><label className="fl">Target Month</label><input className="fi" type="month" value={monthKey} onChange={e => { setMonthKey(e.target.value); setPlan(null); setPreview(null); setApplied(null); setRegenFromDate(""); setRegenToDate(""); }} /></div>
           </div>
-          <div className="toggle-row">
+          <div className="toggle-row" style={useOptimizer ? { opacity: 0.5 } : undefined}>
             <div>
               <div className="toggle-row-t">Regenerate a window only</div>
-              <div className="toggle-row-d">Leave off to generate the whole month, same as always. Requires a roster to already exist for this month.</div>
+              <div className="toggle-row-d">
+                {useOptimizer
+                  ? "Not supported yet in the experimental Optimized mode — it always regenerates the whole month."
+                  : "Leave off to generate the whole month, same as always. Requires a roster to already exist for this month."}
+              </div>
             </div>
-            <button type="button" className="toggle-switch" role="switch" aria-pressed={isWindowedRegen} onClick={() => {
+            <button type="button" className="toggle-switch" role="switch" aria-pressed={isWindowedRegen} disabled={useOptimizer} onClick={() => {
               if (isWindowedRegen) { setRegenFromDate(""); setRegenToDate(""); }
               else { const today = new Date().toISOString().slice(0, 10); setRegenFromDate(today.startsWith(monthKey) ? today : `${monthKey}-15`); }
             }} />
@@ -1654,7 +1668,7 @@ function GenerateTab({ stationId }) {
           <div style={{ fontSize: 11, color: "var(--text-dim)", marginBottom: 10 }}>
             How strictly generated shifts should follow each staff member's assigned Staff Allocation pattern. Neither mode ever pulls anyone off their scheduled OFF day for routine coverage — a shortfall is covered first by moving someone already on duty elsewhere that day, above their own shift's mandatory minimum.
           </div>
-          <div className="option-tiles" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+          <div className="option-tiles" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <button type="button" className={`option-tile${patternMode === "off" ? " active" : ""}`} onClick={() => setPatternMode("off")}>
               <div className="ot-t">⚡ Auto-distribute</div>
               <div className="ot-d">Ignore patterns, balance purely by workload.</div>
@@ -1667,7 +1681,17 @@ function GenerateTab({ stationId }) {
               <div className="ot-t">🤖 Patterns + automatic</div>
               <div className="ot-d">Same, plus a last-resort off-day fill for real gaps.</div>
             </button>
+            <button type="button" className={`option-tile${patternMode === "optimized" ? " active" : ""}`} onClick={() => { setPatternMode("optimized"); setRegenFromDate(""); setRegenToDate(""); }}
+              title="Searches for the best arrangement across every category with a Mandatory Minimum Coverage rule enabled (normally B1/B2), instead of filling gaps one at a time. Every other category still generates exactly as Patterns + Automatic would. Ignores named Staff Allocation patterns for the categories it optimizes, doesn't yet support regenerating only part of a month, and can take longer to run.">
+              <div className="ot-t">🧪 Try Optimized <span style={{ fontSize: 9, fontWeight: 700, color: "var(--amber)", border: "1px solid var(--amber)", borderRadius: 4, padding: "1px 4px", marginLeft: 4 }}>EXPERIMENTAL</span></div>
+              <div className="ot-d">Solve for the best coverage across mandatory categories, not just the first fix that fits.</div>
+            </button>
           </div>
+          {useOptimizer && (
+            <div className="ab amber" style={{ marginTop: 10, marginBottom: 0 }}>
+              🧪 Experimental: searches for the best arrangement for every category with a Mandatory Minimum Coverage rule enabled. Doesn't yet respect named Staff Allocation patterns for those categories, and partial-month regeneration isn't supported in this mode — the whole month is always regenerated.
+            </div>
+          )}
         </div>
 
         <div className="card">

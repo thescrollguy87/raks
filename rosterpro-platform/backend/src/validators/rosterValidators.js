@@ -54,6 +54,14 @@ const generateRosterSchema = z.object({
   continueFromPrevious: z.boolean().optional(),
   usePatterns: z.boolean().optional(),
   allowPatternOverride: z.boolean().optional(),
+  // Experimental: routes Mandatory-Coverage categories (whichever ones have
+  // an enabled Mandatory Minimum Coverage rule — typically B1/B2) through a
+  // CP-SAT solver instead of the normal heuristic, searching for an
+  // arrangement that closes every coverage gap the heuristic couldn't.
+  // Every other category is unaffected — generated exactly as "Patterns +
+  // Automatic" would. See rosterGenerationService.js's
+  // generateOptimizedRoster for the real scope/limitations.
+  useOptimizer: z.boolean().optional(),
   applyLeave: z.boolean().optional(),
   aogBuffer: z.coerce.number().int().min(0).max(50).optional(),
   // Partial-month regeneration — both optional, defaulting to the full

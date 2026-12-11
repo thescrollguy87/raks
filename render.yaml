@@ -58,7 +58,24 @@ services:
     # have one yet (every new tenant already gets one automatically at
     # creation), so it's a no-op after its first successful run and never
     # touches tenant-specific data.
-    buildCommand: npm install && npx prisma generate && npx prisma migrate deploy && npx prisma db seed && node scripts/create-admin.js && node scripts/backfill-billing.js
+    # The parenthesized pip step feeds the EXPERIMENTAL "Try Optimized"
+    # roster-generation mode (see src/optimizer/ — a CP-SAT solver run as a
+    # python3 subprocess from the Node service, rather than a second
+    # service). It's wrapped so a failure here can NEVER break the rest of
+    # this build chain or the app's three existing, already-relied-on
+    # generation modes: the trailing `|| echo ...` always exits 0, and the
+    # whole parenthesized group is joined to what follows with `&&` same as
+    # every other step. The first `pip3 install` is the normal path; the
+    # second retries with `--break-system-packages` for a Debian/Ubuntu-
+    # style base image that refuses an unflagged system-wide install
+    # (PEP 668). UNVERIFIED on Render specifically as of 2026-12-11 — this
+    # repo's own sandbox confirms python3/ortools work together once
+    # installed, but whether Render's Node runtime image even HAS a python3
+    # (most do, for native-module builds, but it's not guaranteed) has not
+    # been tested against a real Render deploy. If this step silently no-ops
+    # here, requesting "Try Optimized" returns a clean 503 explaining the
+    # optimizer isn't available — nothing else about this app is affected.
+    buildCommand: (pip3 install --no-cache-dir -r src/optimizer/requirements.txt || pip3 install --no-cache-dir --break-system-packages -r src/optimizer/requirements.txt || echo 'Optimizer dependencies not installed - the experimental Try Optimized roster mode will be unavailable (503) until python3/pip3 + ortools are available in this environment') && npm install && npx prisma generate && npx prisma migrate deploy && npx prisma db seed && node scripts/create-admin.js && node scripts/backfill-billing.js
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
