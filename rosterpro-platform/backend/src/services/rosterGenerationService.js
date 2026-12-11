@@ -793,10 +793,18 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
   let unmetMandatory = [];
 
   if (optimizedStaff.length) {
+    // breakMin travels alongside the raw start/end times — the solver
+    // needs the real clock times for rest-gap purposes (a break happens
+    // WITHIN a shift, it doesn't move when the person actually clocks in/
+    // out) but must subtract it when turning a shift into NET working
+    // hours for the 48-hour cap, exactly like shiftNetHours() does
+    // everywhere else in this app. Omitting it here would silently use
+    // GROSS hours for that cap instead, overcounting by however long the
+    // break is on every single shift.
     const shiftTiming = {};
     ["M", "A", "N"].forEach(code => {
       const def = shiftDefs.find(d => d.code === code);
-      if (def) shiftTiming[code] = `${def.startTime}-${def.endTime}`;
+      if (def) shiftTiming[code] = { timing: `${def.startTime}-${def.endTime}`, breakMin: def.breakMin || 0 };
     });
     const missingTiming = ["M", "A", "N"].filter(c => !shiftTiming[c]);
     if (missingTiming.length) {

@@ -98,6 +98,21 @@ describe("generateRoster({ useOptimizer: true })", () => {
     expect(input.mandatoryCoverage).toBe(MANDATORY_CONFIG);
   });
 
+  it("sends each shift's real break minutes alongside its timing, not just the bare start/end", async () => {
+    // Regression guard: the solver's 48-hour weekly cap needs NET hours
+    // (gross minus break), same as shiftNetHours() everywhere else in this
+    // app — omitting breakMin here silently overcounts every shift by its
+    // break length, which previously made a perfectly ordinary real-history
+    // rotation block look like it already exceeded 48 hours on its own.
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const input = runOptimizer.mock.calls[0][0];
+    expect(input.shiftTiming).toEqual({
+      M: { timing: "06:30-14:00", breakMin: 30 },
+      A: { timing: "13:30-21:30", breakMin: 30 },
+      N: { timing: "21:00-07:00", breakMin: 30 },
+    });
+  });
+
   it("merges the optimizer's assignments with the heuristic's output for the non-optimized category", async () => {
     const result = await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
     const b1Assignments = result.assignmentCount;

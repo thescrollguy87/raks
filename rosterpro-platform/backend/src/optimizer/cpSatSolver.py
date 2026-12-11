@@ -80,24 +80,32 @@ def rest_gap_hours(prev_code, next_code, timing_by_code):
     return (next_start_abs - prev_end_abs) / 60.0
 
 
-def net_hours(code, timing_by_code):
+def net_hours(code, timing_by_code, break_by_code):
+    # NET hours, not gross clock-to-clock duration — matches
+    # shiftNetHours() elsewhere in this app exactly (gross minutes minus
+    # the shift definition's own breakMin), since this is what feeds the
+    # 48-hour weekly cap. The rest-gap calculation above deliberately does
+    # NOT use this — a mid-shift break doesn't move when someone actually
+    # clocks in or out, so rest-gap math stays on the raw clock times.
     if code not in timing_by_code:
         return 0.0
     start, end, crosses = parse_hhmm_range(timing_by_code[code])
-    total = (end + 1440 - start) if crosses else (end - start)
-    return total / 60.0
+    gross_minutes = (end + 1440 - start) if crosses else (end - start)
+    net_minutes = max(0, gross_minutes - break_by_code.get(code, 0))
+    return net_minutes / 60.0
 
 
 def solve(data):
     n_days = data["nDays"]
     staff = data["staff"]  # [{id, category}]
-    shift_timing = data["shiftTiming"]  # {"M": "06:30-14:00", ...} — real start-end for M/A/N at this station
+    shift_timing = data["shiftTiming"]  # {"M": {"timing": "06:30-14:00", "breakMin": 30}, ...} — real start-end + break for M/A/N at this station
     mandatory = data["mandatoryCoverage"]  # {"B1": {"M": {"enabled": true, "min": 1}, ...}, ...}
     fixed_days = data.get("fixedDays", {})  # {"<userIdx>": {"<day0>": "L"}} — pre-resolved non-M/A/N/O codes (leave/deputation/blocked/trainingPending)
     tail_by_user = data.get("tailByUser", {})  # {"<userIdx>": ["M", "A", ...]} — real last up-to-3 days of the PREVIOUS month, most-recent first; only present when continueFromPrevious
 
-    timing_by_code = {c: shift_timing[c] for c in WORK_CODES if c in shift_timing}
-    hours_by_code = {c: net_hours(c, timing_by_code) for c in timing_by_code}
+    timing_by_code = {c: shift_timing[c]["timing"] for c in WORK_CODES if c in shift_timing}
+    break_by_code = {c: shift_timing[c].get("breakMin", 0) for c in WORK_CODES if c in shift_timing}
+    hours_by_code = {c: net_hours(c, timing_by_code, break_by_code) for c in timing_by_code}
     # Half-hour integer units, matching the experiment this is based on — CP-SAT needs integers.
     hours_units = {c: int(round(hours_by_code[c] * 2)) for c in hours_by_code}
 
