@@ -7,7 +7,7 @@ const SOLVER_PATH = path.join(__dirname, "cpSatSolver.py");
 // A little above the solver's own internal MAX_SOLVE_SECONDS (20s), so the
 // solver always gets to finish and report its own best-effort result before
 // Node would ever kill it on a slow host.
-const SPAWN_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = 35_000;
 
 // Thrown when the optimizer genuinely isn't available in this environment
 // (python3/ortools missing, or an operator turned it off) — distinct from a

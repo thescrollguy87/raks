@@ -57,7 +57,7 @@ WORK_CODES = ("M", "A", "N")
 MIN_REST_HOURS = 11.0
 MAX_CONSECUTIVE_DUTY_DAYS = 6
 MAX_WEEKLY_HOURS = 48.0
-MAX_SOLVE_SECONDS = 20.0
+MAX_SOLVE_SECONDS = 25.0
 
 
 def parse_hhmm_range(timing):
@@ -206,9 +206,6 @@ def solve(data):
 
     for i in range(n):
         tail = tail_by_user.get(str(i))
-        tail_codes = [tail[0], tail[1]] if tail and len(tail) > 1 else (tail[:1] if tail else [])
-        # position -2, -1 relative to day 0 = tail[1], tail[0]
-        extended = list(reversed(tail_codes)) if tail_codes else []  # [day -2, day -1] oldest-first, best effort
 
         def code_at(pos):
             """pos is a day index possibly negative (into the real tail)."""
@@ -235,17 +232,24 @@ def solve(data):
                     if v0 == 1 and v1 == 1:
                         model.Add(force_o == 1)
                     continue
-                if isinstance(v0, int) and v0 == 0:
+                if isinstance(v0, int):
+                    # v0 is a fixed historical fact (real tail): if it's 0,
+                    # the AND is always false and there's nothing to enforce;
+                    # if it's 1, the AND reduces to v1 itself, so v1 is
+                    # directly the enforcement literal — no intermediate
+                    # BoolVar needed (and, critically, none of this risks
+                    # leaving the rule unenforced the way `b <= v1` alone
+                    # would, since that only upper-bounds b without ever
+                    # forcing it to match v1).
+                    if v0 == 1:
+                        model.Add(force_o == 1).OnlyEnforceIf(v1)
                     continue
-                if isinstance(v1, int) and v1 == 0:
+                if isinstance(v1, int):
+                    if v1 == 1:
+                        model.Add(force_o == 1).OnlyEnforceIf(v0)
                     continue
                 b = model.NewBoolVar(f"nn_{i}_{d}")
-                if isinstance(v0, int):
-                    model.Add(b <= v1)
-                elif isinstance(v1, int):
-                    model.Add(b <= v0)
-                else:
-                    model.AddMultiplicationEquality(b, [v0, v1])
+                model.AddMultiplicationEquality(b, [v0, v1])
                 model.Add(force_o == 1).OnlyEnforceIf(b)
 
     # --- Max 6 consecutive working days (real tail included) ---
@@ -270,9 +274,22 @@ def solve(data):
                 continue
             int_terms = [t for t in window_terms if isinstance(t, int)]
             var_terms = [t for t in window_terms if not isinstance(t, int)]
-            if sum(int_terms) > MAX_CONSECUTIVE_DUTY_DAYS:
-                raise ValueError(f"infeasible: real tail already exceeds the 6-consecutive-day cap for staff {i}")
-            model.Add(sum(var_terms) + sum(int_terms) <= MAX_CONSECUTIVE_DUTY_DAYS)
+            # Capped at 0, not left as a raw inequality that could go
+            # negative: the REAL algorithm (violatesCrossMonthDutyCap)
+            # never asks "does the past itself already satisfy this" — it
+            # only ever rejects a NEW day's proposed working code when
+            # adding it would push the lookback over the cap, falling back
+            # to a rest day, which is always accepted no matter how heavy
+            # the immutable real history already was. A plain
+            # `<= MAX_CONSECUTIVE_DUTY_DAYS` constraint would make the
+            # model impossible to satisfy the moment real tail data alone
+            # already reaches the cap (confirmed happens in practice: a
+            # perfectly ordinary 6-consecutive-working-day block, which the
+            # standard rotation produces every cycle, leaves zero slack);
+            # this clamp instead does exactly what the real algorithm does
+            # — force every still-free day in the window to be non-working.
+            if var_terms:
+                model.Add(sum(var_terms) <= max(0, MAX_CONSECUTIVE_DUTY_DAYS - sum(int_terms)))
 
     # --- Max 48h in any rolling 7-day window (real tail included) ---
     for i in range(n):
@@ -295,11 +312,35 @@ def solve(data):
                 continue
             int_terms = [t for t in window_terms if isinstance(t, int)]
             var_terms = [t for t in window_terms if not isinstance(t, int)]
-            model.Add(sum(var_terms) + sum(int_terms) <= int(MAX_WEEKLY_HOURS * 2))
+            # Same clamp as the 6-day cap above, for the same reason — and
+            # considerably more important here: a real 6-day block of the
+            # standard M/A/N rotation alone already totals 51 hours (2
+            # nights + 2 afternoons + 2 mornings), genuinely over 48 before
+            # a single new-month hour is even proposed. An unclamped
+            # `<= 96` (half-hour units) constraint would make the model
+            # outright infeasible for that — completely ordinary — case;
+            # this instead forces every still-free day in the window to
+            # contribute zero hours, exactly mirroring what
+            # violatesCrossMonthDutyCap actually does (reject the proposal,
+            # fall back to a rest day) rather than asserting an invariant
+            # about immutable history that was never true in the first
+            # place.
+            if var_terms:
+                model.Add(sum(var_terms) <= max(0, int(MAX_WEEKLY_HOURS * 2) - sum(int_terms)))
 
     # --- Objective: minimize mandatory shortfall (primary), then balance total working days (secondary) ---
     total_working = [sum(working_expr(i, d) for d in range(n_days) if (i, d) not in fixed) for i in range(n)]
     model.Minimize(sum(slack_vars) * 10000 + sum(total_working))
+
+    # Everyone-O is always a valid starting point under every hard rule here
+    # (rest-gap/6-day/48h/night-rule only ever restrict or cap WORKING
+    # codes — none of them can exclude O) — hinting it gives CP-SAT an
+    # immediate feasible point to improve from instead of spending its time
+    # budget just searching for ANY feasible assignment first, which matters
+    # on a slower/shared CPU (e.g. a free-tier host) even though this model
+    # is small enough to solve in well under a second on typical hardware.
+    for (i, d, c), var in x.items():
+        model.AddHint(var, 1 if c == "O" else 0)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
@@ -307,7 +348,14 @@ def solve(data):
     status = solver.Solve(model)
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        return {"status": solver.StatusName(status), "error": "No solution found within the time budget — the real leave/blocked-staff facts for this month may leave no valid arrangement at all for this category."}
+        status_name = solver.StatusName(status)
+        if status == cp_model.INFEASIBLE:
+            detail = "the model is PROVEN infeasible — some combination of real leave/blocked-staff facts and the hard rules (rest gap, consecutive-day cap, weekly-hour cap, or the 2-night rule) genuinely leaves no valid arrangement for this category this month."
+        else:
+            detail = (f"the solver could not reach a conclusion within its {MAX_SOLVE_SECONDS:.0f}-second budget "
+                      f"(status: {status_name}, {solver.WallTime():.1f}s spent) — this does NOT mean no solution exists, "
+                      "only that the search didn't finish in time. Worth retrying, or this environment's CPU may need a longer budget.")
+        return {"status": status_name, "error": detail, "solveTimeSeconds": solver.WallTime()}
 
     assignments = []
     for i in range(n):

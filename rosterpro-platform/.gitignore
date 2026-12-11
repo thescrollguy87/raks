@@ -11,3 +11,7 @@ frontend/e2e/.seed-output.json
 frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
+
+# Python (backend/src/optimizer/) — generated at run time, never committed
+__pycache__/
+*.pyc

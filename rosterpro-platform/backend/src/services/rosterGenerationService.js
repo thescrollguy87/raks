@@ -842,7 +842,10 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
       throw toApiError(err);
     }
     if (solverResult.error) {
-      throw ApiError.badRequest(`The optimizer could not find any valid arrangement for ${monthKey}: ${solverResult.error}`);
+      // The message itself already says plainly whether this is a PROVEN
+      // impossibility or just "ran out of time, try again" — see
+      // cpSatSolver.py's own status handling, which never conflates the two.
+      throw ApiError.badRequest(`Optimizer for ${monthKey}: ${solverResult.error}`);
     }
 
     optimizedAssignments = solverResult.assignments.map(a => ({
