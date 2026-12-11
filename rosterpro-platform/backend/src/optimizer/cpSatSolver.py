@@ -48,6 +48,7 @@ code if the input can't be solved at all (e.g. a contradiction in the fixed
 leave data itself).
 """
 import json
+import os
 import sys
 
 from ortools.sat.python import cp_model
@@ -57,7 +58,20 @@ WORK_CODES = ("M", "A", "N")
 MIN_REST_HOURS = 11.0
 MAX_CONSECUTIVE_DUTY_DAYS = 6
 MAX_WEEKLY_HOURS = 48.0
-MAX_SOLVE_SECONDS = 25.0
+MAX_SOLVE_SECONDS = float(os.environ.get("OPTIMIZER_MAX_SOLVE_SECONDS", "30"))
+# 0 tells CP-SAT to pick its own worker count from the host's real detected
+# core count, which is the right default for an unknown deployment target —
+# confirmed directly, by hand, NOT assumed: on this very model, 0 workers
+# (auto) and 4 workers (this machine's real core count) both solved to
+# OPTIMAL in ~0.2s, while a manually fixed 1 or 2 workers both got stuck at
+# merely FEASIBLE for the entire time budget. CP-SAT's parallel search
+# strategies are tuned as coordinated portfolios, not a simple "more
+# threads, more speed" scale — picking an arbitrary fixed count can land in
+# a worse spot than either "let it decide" or "match it to the real
+# hardware" would. Override with OPTIMIZER_SEARCH_WORKERS only if you've
+# measured a specific better value for your actual deployment target, not
+# as a guess.
+NUM_SEARCH_WORKERS = int(os.environ.get("OPTIMIZER_SEARCH_WORKERS", "0"))
 
 
 def parse_hhmm_range(timing):
@@ -352,7 +366,7 @@ def solve(data):
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
-    solver.parameters.num_search_workers = 8
+    solver.parameters.num_search_workers = NUM_SEARCH_WORKERS
     status = solver.Solve(model)
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):

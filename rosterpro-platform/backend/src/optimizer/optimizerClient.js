@@ -4,10 +4,13 @@ const env = require("../config/env");
 const ApiError = require("../utils/ApiError");
 
 const SOLVER_PATH = path.join(__dirname, "cpSatSolver.py");
-// A little above the solver's own internal MAX_SOLVE_SECONDS (20s), so the
-// solver always gets to finish and report its own best-effort result before
-// Node would ever kill it on a slow host.
-const SPAWN_TIMEOUT_MS = 35_000;
+// A buffer above the solver's own internal budget (cpSatSolver.py's
+// MAX_SOLVE_SECONDS, default 30s, overridable via OPTIMIZER_MAX_SOLVE_SECONDS
+// — read the same env var here so the two always move together), so the
+// solver always gets to finish and report its own best-effort result
+// before Node would ever kill it on a slow host.
+const SOLVER_BUDGET_SECONDS = parseFloat(process.env.OPTIMIZER_MAX_SOLVE_SECONDS || "30");
+const SPAWN_TIMEOUT_MS = (SOLVER_BUDGET_SECONDS + 10) * 1000;
 
 // Thrown when the optimizer genuinely isn't available in this environment
 // (python3/ortools missing, or an operator turned it off) — distinct from a
