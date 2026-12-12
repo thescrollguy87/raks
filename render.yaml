@@ -88,6 +88,19 @@ services:
       # module is completely unaffected either way.
       - key: TASK_ALLOCATION_ENABLED
         value: "true"
+      # EXPERIMENTAL "Try Optimized" roster generation mode (see
+      # src/optimizer/) — declared here (not just in .env.example) so these
+      # actually show up on this service's Environment tab and can be tuned
+      # from the dashboard without a redeploy. 0 search workers means "let
+      # CP-SAT auto-detect from the host" — confirmed to work well on a
+      # normal multi-core machine, but a free/shared instance may report a
+      # misleading core count via os.cpu_count() and do better pinned to a
+      # specific value (try 1) — this needs tuning against the real
+      # deployment, not assumed from local testing.
+      - key: OPTIMIZER_SEARCH_WORKERS
+        value: "0"
+      - key: OPTIMIZER_MAX_SOLVE_SECONDS
+        value: "30"
       - key: DATABASE_URL
         fromDatabase:
           name: rosterpro-db
