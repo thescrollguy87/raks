@@ -371,12 +371,25 @@ def solve(data):
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         status_name = solver.StatusName(status)
+        # Problem-size stats included directly in the error text — the only
+        # way to tell "this is a genuinely bigger/harder real scenario than
+        # anything tested so far" from "something is still wrong" without
+        # needing server log access or the real roster data itself.
+        free_days = sum(1 for d in range(n_days) for i in range(n) if (i, d) not in fixed)
+        total_days = n * n_days
+        sizing = (f"[sizing: {n} staff, {n_days} days, {free_days}/{total_days} day-slots free "
+                  f"({total_days - free_days} fixed by leave/deputation/block), "
+                  f"tail data for {len(tail_by_user)} staff, {len(slack_vars)} mandatory slots tracked, "
+                  f"{NUM_SEARCH_WORKERS} worker(s)]")
         if status == cp_model.INFEASIBLE:
-            detail = "the model is PROVEN infeasible — some combination of real leave/blocked-staff facts and the hard rules (rest gap, consecutive-day cap, weekly-hour cap, or the 2-night rule) genuinely leaves no valid arrangement for this category this month."
+            detail = ("the model is PROVEN infeasible — some combination of real leave/blocked-staff facts and the "
+                      f"hard rules (rest gap, consecutive-day cap, weekly-hour cap, or the 2-night rule) genuinely "
+                      f"leaves no valid arrangement for this category this month. {sizing}")
         else:
             detail = (f"the solver could not reach a conclusion within its {MAX_SOLVE_SECONDS:.0f}-second budget "
                       f"(status: {status_name}, {solver.WallTime():.1f}s spent) — this does NOT mean no solution exists, "
-                      "only that the search didn't finish in time. Worth retrying, or this environment's CPU may need a longer budget.")
+                      f"only that the search didn't finish in time. Worth retrying, or this environment's CPU may "
+                      f"need a longer budget. {sizing}")
         return {"status": status_name, "error": detail, "solveTimeSeconds": solver.WallTime()}
 
     assignments = []
