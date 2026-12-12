@@ -93,21 +93,33 @@ services:
       # actually show up on this service's Environment tab and can be tuned
       # from the dashboard without a redeploy.
       #
-      # Pinned to 1 (not 0/auto) specifically for this free-tier instance:
-      # confirmed on Render that 0 (auto-detect) crashed with SIGABRT
-      # against the memory ceiling below, even though the solver's actual
-      # RESIDENT memory use is tiny (~150MB measured locally for a problem
-      # larger than any real month seen so far) — the crash was CP-SAT
-      # reserving VIRTUAL address space per worker THREAD on a shared host
-      # that likely reports more CPUs than this plan is entitled to, not a
-      # sign of genuinely running out of real RAM. Pinning to 1 worker
-      # removes that per-thread reservation blow-up. Trade-off: with only
-      # 1 worker the solver may only reach FEASIBLE rather than OPTIMAL
-      # within the time budget on a larger real month — still a fully
-      # valid roster (every hard rule holds), just not provably the most
-      # balanced one.
+      # Not 0/auto, for this free-tier instance: confirmed on Render that
+      # 0 (auto-detect) crashed with SIGABRT against the memory ceiling
+      # below, even though the solver's actual RESIDENT memory use is tiny
+      # (~150MB measured locally for a problem larger than any real month
+      # seen so far) — the crash was CP-SAT reserving VIRTUAL address
+      # space per worker THREAD, most likely because "auto" detected a
+      # higher core count than this plan is actually entitled to, not a
+      # sign of genuinely running out of real RAM.
+      #
+      # First tried pinning this to 1 (the most conservative fixed value)
+      # — that avoided the crash, but then the real data only reached
+      # FEASIBLE after using the FULL 30s budget (confirmed locally too:
+      # 1 or 2 workers get stuck at merely FEASIBLE on a real-scale model
+      # for the entire budget, while 4 reaches OPTIMAL in ~2s — CP-SAT's
+      # parallel search is a coordinated portfolio that needs a real
+      # multi-worker count to perform well, not just "more than 1").
+      # Pinning to 4 explicitly (not "auto") is the next step: it solves
+      # fast and stayed well under the memory ceiling in every local test
+      # at this fixed count, including on a problem larger than any real
+      # month tested — so if the earlier crash really was "auto" alone
+      # overshooting (not a fixed worker count in general), this should
+      # dodge it while getting the speed back. Not yet confirmed against
+      # Render's actual host directly, since that can't be tested from
+      # here — if this still crashes or times out, the next things to try
+      # are 2 or 3, or accepting 1 with a longer OPTIMIZER_MAX_SOLVE_SECONDS.
       - key: OPTIMIZER_SEARCH_WORKERS
-        value: "1"
+        value: "4"
       - key: OPTIMIZER_MAX_SOLVE_SECONDS
         value: "30"
       # Hard virtual-memory ceiling (MB) for the solver subprocess alone
