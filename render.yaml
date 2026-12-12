@@ -101,6 +101,16 @@ services:
         value: "0"
       - key: OPTIMIZER_MAX_SOLVE_SECONDS
         value: "30"
+      # Hard virtual-memory ceiling (MB) for the solver subprocess alone
+      # (enforced via ulimit -v in optimizerClient.js), so a real, large
+      # roster can never grow CP-SAT's memory use enough to risk the
+      # kernel's OOM killer taking down the main Node server instead of
+      # just this subprocess. 1024 measured directly against a problem
+      # larger than any real month tested so far — see optimizerClient.js.
+      # Raise it only if a real failure's error text names this limit
+      # specifically ("killed by signal SIGKILL"/"SIGABRT").
+      - key: OPTIMIZER_MAX_MEMORY_MB
+        value: "1024"
       - key: DATABASE_URL
         fromDatabase:
           name: rosterpro-db
