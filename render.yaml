@@ -91,26 +91,39 @@ services:
       # EXPERIMENTAL "Try Optimized" roster generation mode (see
       # src/optimizer/) — declared here (not just in .env.example) so these
       # actually show up on this service's Environment tab and can be tuned
-      # from the dashboard without a redeploy. 0 search workers means "let
-      # CP-SAT auto-detect from the host" — confirmed to work well on a
-      # normal multi-core machine, but a free/shared instance may report a
-      # misleading core count via os.cpu_count() and do better pinned to a
-      # specific value (try 1) — this needs tuning against the real
-      # deployment, not assumed from local testing.
+      # from the dashboard without a redeploy.
+      #
+      # Pinned to 1 (not 0/auto) specifically for this free-tier instance:
+      # confirmed on Render that 0 (auto-detect) crashed with SIGABRT
+      # against the memory ceiling below, even though the solver's actual
+      # RESIDENT memory use is tiny (~150MB measured locally for a problem
+      # larger than any real month seen so far) — the crash was CP-SAT
+      # reserving VIRTUAL address space per worker THREAD on a shared host
+      # that likely reports more CPUs than this plan is entitled to, not a
+      # sign of genuinely running out of real RAM. Pinning to 1 worker
+      # removes that per-thread reservation blow-up. Trade-off: with only
+      # 1 worker the solver may only reach FEASIBLE rather than OPTIMAL
+      # within the time budget on a larger real month — still a fully
+      # valid roster (every hard rule holds), just not provably the most
+      # balanced one.
       - key: OPTIMIZER_SEARCH_WORKERS
-        value: "0"
+        value: "1"
       - key: OPTIMIZER_MAX_SOLVE_SECONDS
         value: "30"
       # Hard virtual-memory ceiling (MB) for the solver subprocess alone
       # (enforced via ulimit -v in optimizerClient.js), so a real, large
       # roster can never grow CP-SAT's memory use enough to risk the
       # kernel's OOM killer taking down the main Node server instead of
-      # just this subprocess. 1024 measured directly against a problem
-      # larger than any real month tested so far — see optimizerClient.js.
-      # Raise it only if a real failure's error text names this limit
-      # specifically ("killed by signal SIGKILL"/"SIGABRT").
+      # just this subprocess. This caps virtual ADDRESS SPACE, not actual
+      # resident memory (measured at only ~150MB even for a problem larger
+      # than any real month seen so far) — raising it costs no real RAM,
+      # it only gives CP-SAT's per-thread reservations more headroom
+      # before the process is cut off, which is why this is set well
+      # above the ~150MB real usage despite running on a 512MB-RAM plan.
+      # Raise it further only if a real failure's error text still names
+      # this limit specifically ("killed by signal SIGKILL"/"SIGABRT").
       - key: OPTIMIZER_MAX_MEMORY_MB
-        value: "1024"
+        value: "2048"
       - key: DATABASE_URL
         fromDatabase:
           name: rosterpro-db

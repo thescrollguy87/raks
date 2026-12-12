@@ -71,6 +71,15 @@ MAX_SOLVE_SECONDS = float(os.environ.get("OPTIMIZER_MAX_SOLVE_SECONDS", "30"))
 # hardware" would. Override with OPTIMIZER_SEARCH_WORKERS only if you've
 # measured a specific better value for your actual deployment target, not
 # as a guess.
+#
+# That said, a shared/free-tier host can report a higher core count via
+# os.cpu_count() than it's actually entitled to, and each worker reserves
+# its own thread-local virtual address space regardless of real usage —
+# confirmed directly against Render's free web-service plan: 0 (auto)
+# aborted (SIGABRT, virtual-memory reservation, not real RAM — actual
+# resident memory stayed under 200MB throughout) while 1 worker alone
+# solved the same model cleanly. render.yaml pins this to 1 for exactly
+# that reason; this default stays 0 for environments without that quirk.
 NUM_SEARCH_WORKERS = int(os.environ.get("OPTIMIZER_SEARCH_WORKERS", "0"))
 
 
