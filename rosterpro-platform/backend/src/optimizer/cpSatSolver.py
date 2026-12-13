@@ -50,8 +50,19 @@ leave data itself).
 import json
 import os
 import sys
+import time
 
 from ortools.sat.python import cp_model
+
+def _log(msg):
+    # Unconditional, cheap, stderr-only (never touches stdout's JSON) —
+    # this exists specifically so a kill-by-timeout, which only ever
+    # reported "no output had arrived yet" with no way to tell whether
+    # that meant "stuck reading stdin", "stuck building a large model" or
+    # "stuck inside solver.Solve() itself", now has that answer sitting in
+    # the same stderr optimizerClient.js already captures — no extra round
+    # trip needed to find out where the time actually went.
+    print(f"[timing] {msg}", file=sys.stderr, flush=True)
 
 CODES = ["M", "A", "N", "O"]
 WORK_CODES = ("M", "A", "N")
@@ -123,6 +134,7 @@ def net_hours(code, timing_by_code, break_by_code):
 
 
 def solve(data):
+    t_solve_start = time.time()
     n_days = data["nDays"]
     staff = data["staff"]  # [{id, category}]
     shift_timing = data["shiftTiming"]  # {"M": {"timing": "06:30-14:00", "breakMin": 30}, ...} — real start-end + break for M/A/N at this station
@@ -392,10 +404,15 @@ def solve(data):
         else:
             model.AddHint(var, 1 if c == "O" else 0)
 
+    _log(f"model built: {time.time() - t_solve_start:.2f}s ({len(x)} free variables, {n} staff x {n_days} days)")
+
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
     solver.parameters.num_search_workers = NUM_SEARCH_WORKERS
     status = solver.Solve(model)
+
+    _log(f"solver.Solve() returned ({solver.StatusName(status)}) after {solver.WallTime():.2f}s solver-internal "
+         f"/ {time.time() - t_solve_start:.2f}s since solve() started")
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         status_name = solver.StatusName(status)
@@ -444,13 +461,16 @@ def solve(data):
 
 
 def main():
+    t0 = time.time()
     raw = sys.stdin.read()
     data = json.loads(raw)
+    _log(f"stdin read + parsed: {time.time() - t0:.2f}s ({len(data.get('staff', []))} staff, {data.get('nDays')} days)")
     try:
         result = solve(data)
     except ValueError as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(1)
+    _log(f"total process time: {time.time() - t0:.2f}s")
     print(json.dumps(result))
 
 

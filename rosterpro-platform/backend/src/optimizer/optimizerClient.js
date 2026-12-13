@@ -85,10 +85,18 @@ function runOptimizer(input) {
       const stdoutNote = stdout.trim()
         ? ` ${stdout.length} byte(s) of output had already arrived (${JSON.stringify(stdout.slice(0, 200))}...) — it was mid-write, not hung.`
         : " no output had arrived at all yet — it never even got as far as printing a result, not just a slow solve.";
+      // cpSatSolver.py logs its own phase timings (stdin read, model build,
+      // solver.Solve() return) to stderr unconditionally — these are
+      // exactly what tells apart "stuck reading input", "stuck building a
+      // large model" and "solver.Solve() itself not respecting its own
+      // deadline", none of which "no output had arrived" alone can
+      // distinguish. Surfaced directly here so the frontend banner itself
+      // carries the answer, no server log access needed.
+      const stderrNote = stderr.trim() ? ` Solver's own progress log:\n${stderr.trim().slice(-1000)}` : "";
       reject(new OptimizerUnavailableError(
         `The optimizer did not finish within the time budget (killed after ${elapsedS}s wall-clock, ` +
         `budget was ${SOLVER_BUDGET_SECONDS}s + 10s buffer, OPTIMIZER_SEARCH_WORKERS=${process.env.OPTIMIZER_SEARCH_WORKERS || "0 (default)"}` +
-        `, OPTIMIZER_MAX_MEMORY_MB=${MAX_MEMORY_MB}).${stdoutNote}`
+        `, OPTIMIZER_MAX_MEMORY_MB=${MAX_MEMORY_MB}).${stdoutNote}${stderrNote}`
       ));
     }, SPAWN_TIMEOUT_MS);
 
