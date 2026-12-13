@@ -789,6 +789,47 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
   const optimizedStaff = staff.filter(s => optimizedCategories.has(s.category));
   const restStaff = staff.filter(s => !optimizedCategories.has(s.category));
 
+  // A single shared baseline covering EVERY staff member, via the exact
+  // same battle-tested heuristic "Patterns + Automatic" already uses —
+  // this serves two purposes at once: it's the FINAL result for restStaff
+  // (unchanged from before), and it's the SOLVER'S starting hint for
+  // optimizedStaff (see cpSatSolver.py's own comment on why "everyone O"
+  // alone produced a mostly-empty roster at real production scale — a
+  // large, multi-category model may not have time to move far from
+  // wherever the search starts). Built from the FULL staff list, not just
+  // optimizedStaff: passing a staff subset missing a whole category makes
+  // buildRosterAssignments see "need N of this category, 0 in the list I
+  // was given" and report a spurious 100%-missing violation for a category
+  // this call was never responsible for — the same bug the OLD restStaff-
+  // only call had to filter mandatoryCoverageConfig to avoid, now avoided
+  // by simply always including everyone instead.
+  // patternByUser only ever covers restStaff — optimizedStaff are
+  // deliberately never pattern-locked, even in this baseline, matching
+  // "ignores named Staff Allocation patterns" everywhere else this mode is
+  // documented. Confirmed this doesn't change restStaff's OWN output versus
+  // the old restStaff-only call: the heuristic's rotation/night-only
+  // placement only ever depends on each category's OWN staff's relative
+  // order (never cross-category, never raw array position), and that
+  // relative order is identical whether optimizedStaff are also present in
+  // the list or not.
+  const patternByUser = await buildPatternByUser(stationId, restStaff, airlineId);
+  const shiftDefsByCode = Object.fromEntries(shiftDefs.map(d => [d.code, d.type]));
+  const shiftHoursByCode = Object.fromEntries(shiftDefs.map(d => [d.code, shiftNetHours(d)]));
+  const lmpmLockedUserIds = Object.keys(patternByUser || {});
+  const baseline = buildRosterAssignments({
+    staff, nDays, leaveByUserDay, blockedUserIds, tailByUser, patternByUser,
+    shiftDefsByCode, shiftHoursByCode, shiftTimesByCode: workloadContext.ruleShiftDefsByCode,
+    mandatoryCoverageConfig, lmpmLockedUserIds, trainingPendingUserIds,
+    allowPatternOverrideForCoverage: true,
+    nightRestrictionRules: workloadContext.nightRestrictionRules,
+    staffGroupMembersByGroupId: workloadContext.staffGroupMembersByGroupId,
+    advisoryDemand: workloadContext.advisoryDemand,
+    absoluteDayAnchor: Math.round(monthStart.getTime() / 86400000),
+    regenFromDay: 1, regenToDay: nDays, lockedCodesByUserDay: undefined,
+  });
+  const baselineByUserDay = {}; // userId -> {day0: code}
+  baseline.assignments.forEach(a => { (baselineByUserDay[a.userId] ??= {})[a.day - 1] = a.code; });
+
   let optimizedAssignments = [];
   let unmetMandatory = [];
 
@@ -836,6 +877,22 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
       });
     }
 
+    // The baseline's own codes for each optimized staff member, on every
+    // day the solver is actually free to decide for itself — a fixed day
+    // has no free variable to hint at all, so there's nothing useful to
+    // send for it.
+    const hintAssignments = {};
+    optimizedStaff.forEach((s, i) => {
+      const dayCodes = baselineByUserDay[s.id];
+      if (!dayCodes) return;
+      const fixedDayMap = fixedDays[i] || {};
+      const hintMap = {};
+      for (const [dayIdx, code] of Object.entries(dayCodes)) {
+        if (!(dayIdx in fixedDayMap)) hintMap[dayIdx] = code;
+      }
+      if (Object.keys(hintMap).length) hintAssignments[i] = hintMap;
+    });
+
     let solverResult;
     try {
       solverResult = await runOptimizer({
@@ -845,6 +902,7 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
         mandatoryCoverage: mandatoryCoverageConfig,
         fixedDays,
         tailByUser: Object.keys(tailPayload).length ? tailPayload : undefined,
+        hintAssignments: Object.keys(hintAssignments).length ? hintAssignments : undefined,
       });
     } catch (err) {
       throw toApiError(err);
@@ -877,39 +935,17 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
   }
 
   // Everyone else (no Mandatory Minimum Coverage rule enabled for their
-  // category) keeps today's best existing behavior — the same "Patterns +
-  // Automatic" logic "off" mode would never see, run only against this
-  // subset of staff, completely unaffected by whatever the solver decided.
-  let restAssignments = [], restViolations = [], restAdvisoryGaps = [], restFlexi = [];
-  if (restStaff.length) {
-    const patternByUser = await buildPatternByUser(stationId, restStaff, airlineId);
-    const shiftDefsByCode = Object.fromEntries(shiftDefs.map(d => [d.code, d.type]));
-    const shiftHoursByCode = Object.fromEntries(shiftDefs.map(d => [d.code, shiftNetHours(d)]));
-    const lmpmLockedUserIds = Object.keys(patternByUser || {});
-    // Strip out every category the optimizer already owns — restStaff has
-    // NONE of those staff in it, so handing buildRosterAssignments the
-    // unfiltered config would make it see "need 1 B1 on Morning, 0 B1 in
-    // the staff list I was given" and report a spurious 100%-missing
-    // violation for a category this call was never responsible for.
-    const restMandatoryCoverageConfig = Object.fromEntries(
-      Object.entries(mandatoryCoverageConfig || {}).filter(([cat]) => !optimizedCategories.has(cat))
-    );
-    const r = buildRosterAssignments({
-      staff: restStaff, nDays, leaveByUserDay, blockedUserIds, tailByUser, patternByUser,
-      shiftDefsByCode, shiftHoursByCode, shiftTimesByCode: workloadContext.ruleShiftDefsByCode,
-      mandatoryCoverageConfig: restMandatoryCoverageConfig, lmpmLockedUserIds, trainingPendingUserIds,
-      allowPatternOverrideForCoverage: true,
-      nightRestrictionRules: workloadContext.nightRestrictionRules,
-      staffGroupMembersByGroupId: workloadContext.staffGroupMembersByGroupId,
-      advisoryDemand: workloadContext.advisoryDemand,
-      absoluteDayAnchor: Math.round(monthStart.getTime() / 86400000),
-      regenFromDay: 1, regenToDay: nDays, lockedCodesByUserDay: undefined,
-    });
-    restAssignments = r.assignments;
-    restViolations = r.violations;
-    restAdvisoryGaps = r.advisoryGaps;
-    restFlexi = r.flexiAssignments;
-  }
+  // category) keeps today's best existing behavior — simply the shared
+  // baseline's own output for just these staff/categories, never touched
+  // by whatever the solver decided for optimizedStaff. Byte-for-byte what
+  // a dedicated restStaff-only call would have produced (see the baseline's
+  // own construction above for why combining the calls doesn't change
+  // this).
+  const restStaffIdSet = new Set(restStaff.map(s => s.id));
+  const restAssignments = baseline.assignments.filter(a => restStaffIdSet.has(a.userId));
+  const restViolations = baseline.violations.filter(v => !optimizedCategories.has(v.category));
+  const restAdvisoryGaps = baseline.advisoryGaps.filter(g => !optimizedCategories.has(g.category));
+  const restFlexi = baseline.flexiAssignments.filter(f => !optimizedCategories.has(f.category));
 
   const assignments = [...optimizedAssignments, ...restAssignments];
   const violations = [...unmetMandatory, ...restViolations];

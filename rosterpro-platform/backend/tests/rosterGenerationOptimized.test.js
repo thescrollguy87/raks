@@ -205,4 +205,36 @@ describe("generateRoster({ useOptimizer: true })", () => {
     expect(result.analysis.flightWorkload).toHaveProperty("operatingDays");
     expect(result.manhours).toEqual({ expected: expect.anything(), available: expect.anything() });
   });
+
+  // Regression guard for a real production incident: hinting the solver
+  // with "everyone O" as its starting point produced a mostly-empty roster
+  // (hundreds of unmet mandatory slots) on a real, large multi-category
+  // station — the time-limited search never moved far from that pessimal
+  // starting point. Seeding the hint from the existing heuristic's own
+  // (already coverage-aware) output instead means the worst case if the
+  // search can't improve at all is "as good as today", never "mostly
+  // empty".
+  it("seeds the solver's hint from the existing heuristic's own output, not a blank slate", async () => {
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const input = runOptimizer.mock.calls[0][0];
+    expect(input.hintAssignments).toBeDefined();
+    // Both B1 staff are free of leave/deputation/blocks in this fixture, so
+    // the heuristic baseline assigns them a real code every day — the hint
+    // should carry all 30 free days (day 0 is a fixed leave day in one of
+    // the other tests, not this one) for each of them.
+    expect(Object.keys(input.hintAssignments)).toEqual(expect.arrayContaining(["0", "1"]));
+    const hint0 = input.hintAssignments["0"];
+    expect(Object.keys(hint0).length).toBeGreaterThan(0);
+    for (const code of Object.values(hint0)) expect(["M", "A", "N", "O"]).toContain(code);
+  });
+
+  it("never hints a day the solver already has fixed (e.g. leave) — nothing free to hint there", async () => {
+    leaveRepo.approvedLeaveForStaffInRange.mockResolvedValue([
+      { userId: "b1-1", leaveType: "ANNUAL", fromDate: new Date("2026-11-01T00:00:00.000Z"), toDate: new Date("2026-11-01T00:00:00.000Z") },
+    ]);
+    await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    const input = runOptimizer.mock.calls[0][0];
+    expect(input.fixedDays[0]).toEqual({ 0: "L" });
+    expect(input.hintAssignments["0"]).not.toHaveProperty("0");
+  });
 });

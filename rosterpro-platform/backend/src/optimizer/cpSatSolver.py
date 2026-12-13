@@ -129,6 +129,7 @@ def solve(data):
     mandatory = data["mandatoryCoverage"]  # {"B1": {"M": {"enabled": true, "min": 1}, ...}, ...}
     fixed_days = data.get("fixedDays", {})  # {"<userIdx>": {"<day0>": "L"}} — pre-resolved non-M/A/N/O codes (leave/deputation/blocked/trainingPending)
     tail_by_user = data.get("tailByUser", {})  # {"<userIdx>": ["M", "A", ...]} — real last up-to-3 days of the PREVIOUS month, most-recent first; only present when continueFromPrevious
+    hint_assignments = data.get("hintAssignments", {})  # {"<userIdx>": {"<day0>": "M"}} — the existing heuristic's own output for this same staff/month, used as the search's starting point instead of "everyone O" (see the hint comment below for why)
 
     timing_by_code = {c: shift_timing[c]["timing"] for c in WORK_CODES if c in shift_timing}
     break_by_code = {c: shift_timing[c].get("breakMin", 0) for c in WORK_CODES if c in shift_timing}
@@ -367,15 +368,29 @@ def solve(data):
     total_working = [sum(working_expr(i, d) for d in range(n_days) if (i, d) not in fixed) for i in range(n)]
     model.Minimize(sum(slack_vars) * 10000 + sum(total_working))
 
-    # Everyone-O is always a valid starting point under every hard rule here
-    # (rest-gap/6-day/48h/night-rule only ever restrict or cap WORKING
-    # codes — none of them can exclude O) — hinting it gives CP-SAT an
-    # immediate feasible point to improve from instead of spending its time
-    # budget just searching for ANY feasible assignment first, which matters
-    # on a slower/shared CPU (e.g. a free-tier host) even though this model
-    # is small enough to solve in well under a second on typical hardware.
+    # Seed the search from the EXISTING heuristic's own output for this same
+    # staff/month (hint_assignments), not from "everyone O" — confirmed
+    # directly to matter at real production scale: on a large, multi-
+    # category model (30+ staff) the search may not have time to move far
+    # from wherever it starts, and starting from "everyone O" produced a
+    # roster that was mostly empty (hundreds of unmet mandatory slots) even
+    # though a much better arrangement existed and was found instantly on a
+    # smaller test case — the time-limited search was simply never given a
+    # head start toward satisfying coverage. Warm-starting from the
+    # heuristic's own (already coverage-aware, battle-tested) arrangement
+    # means the worst case if the search can't improve at all within its
+    # budget is "as good as today's existing mode", never "mostly empty".
+    # Falls back to "everyone O" — still always a valid starting point under
+    # every hard rule here (rest-gap/6-day/48h/night-rule only ever restrict
+    # or cap WORKING codes, never exclude O) — for any (staff, day) the
+    # heuristic didn't cover, and for callers (e.g. existing tests) that
+    # don't send hintAssignments at all.
     for (i, d, c), var in x.items():
-        model.AddHint(var, 1 if c == "O" else 0)
+        hinted_code = hint_assignments.get(str(i), {}).get(str(d))
+        if hinted_code is not None:
+            model.AddHint(var, 1 if c == hinted_code else 0)
+        else:
+            model.AddHint(var, 1 if c == "O" else 0)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS

@@ -140,7 +140,19 @@ function runOptimizer(input) {
         return;
       }
       try {
-        resolve(JSON.parse(stdout));
+        const parsed = JSON.parse(stdout);
+        // Quiet, opt-in only (OPTIMIZER_DEBUG_LOG unset → zero cost, zero
+        // output) — the status/solveTimeSeconds/unmet-count that actually
+        // matter for diagnosing a bad-quality (not failed) solve never
+        // reach the UI at all today, and re-adding ad hoc logging each time
+        // has already cost real back-and-forth more than once.
+        if (process.env.OPTIMIZER_DEBUG_LOG) {
+          console.error("[optimizer]", JSON.stringify({
+            status: parsed.status, solveTimeSeconds: parsed.solveTimeSeconds,
+            unmetCount: (parsed.unmetMandatory || []).length,
+          }));
+        }
+        resolve(parsed);
       } catch (err) {
         reject(new OptimizerUnavailableError(`Optimizer returned unreadable output: ${err.message}`));
       }
