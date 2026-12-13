@@ -942,13 +942,67 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
     workloadContext.allRules, staffWithShifts, nDays, false, () => false, workloadContext.ruleShiftDefsByCode,
     workloadContext.staffGroupMembersByGroupId, workloadContext.staffGroupNameById,
   );
-  const analysis = { hardRuleViolations, softRuleScore, optimizerUsed: true, optimizedCategories: [...optimizedCategories] };
+  // Same Man-Hours computation generateRoster does above (ManhoursCard
+  // itself already no-ops on a missing manhours prop, so this wasn't a
+  // crash risk like analysis was — just a silently blank card otherwise).
+  const shiftDefRowByCodeOpt = Object.fromEntries(shiftDefs.map(d => [d.code, d]));
+  const AVAILABLE_CATS_OPT = ["B1", "B2", "CM", "NCS"];
+  const availableManhoursOpt = { total: 0, byCategory: { B1: 0, B2: 0, CM: 0, NCS: 0 } };
+  for (const a of assignments) {
+    const def = shiftDefRowByCodeOpt[a.code];
+    if (!def || (def.type !== "duty" && def.type !== "night")) continue;
+    const cat = staff.find(s => s.id === a.userId)?.category;
+    if (!AVAILABLE_CATS_OPT.includes(cat)) continue;
+    const hrs = shiftNetHours(def);
+    availableManhoursOpt.byCategory[cat] += hrs;
+    availableManhoursOpt.total += hrs;
+  }
+  const round1Opt = n => Math.round(n * 10) / 10;
+  availableManhoursOpt.total = round1Opt(availableManhoursOpt.total);
+  AVAILABLE_CATS_OPT.forEach(cat => { availableManhoursOpt.byCategory[cat] = round1Opt(availableManhoursOpt.byCategory[cat]); });
+  const manhours = { expected: workloadContext.expectedManhours, available: availableManhoursOpt };
+  // Same full shape generateRoster's own analysis object has (see its
+  // construction above) — the Generate tab's "Explainable Workload
+  // Analysis" card reads flightWorkload/automaticClashes/etc. off
+  // preview.analysis UNCONDITIONALLY whenever it's truthy at all, so a
+  // smaller shape here doesn't quietly show a blank section — it throws
+  // (Cannot read properties of undefined) partway through React's render
+  // and blanks the ENTIRE page, which is worse than any error banner.
+  // Confirmed to be exactly this: the first time a real request actually
+  // got far enough to succeed (rather than failing earlier with a clear
+  // solver error), this crash is what the user hit.
+  const fsOpt = workloadContext.flightSummary;
+  const avgDailyTransitOpt = fsOpt.operatingDays ? Math.round((workloadContext.transitOccurrences / fsOpt.operatingDays) * 10) / 10 : 0;
+  const analysis = {
+    demandSource: workloadContext.demandSource, demandReason: workloadContext.demandReason,
+    flightScheduleFallback: workloadContext.flightScheduleFallback,
+    flightWorkload: {
+      operatingDays: fsOpt.operatingDays || 0, daysInMonth: fsOpt.daysInMonth || nDays,
+      totalMovements: fsOpt.totalMovements || 0, avgDailyMovements: fsOpt.avgDailyMovements || 0,
+      transitOccurrences: workloadContext.transitOccurrences, avgDailyTransit: avgDailyTransitOpt,
+      peakSimultaneousTransit: workloadContext.peakSimultaneousTransit, peakSimultaneousTransitDate: workloadContext.peakSimultaneousTransitDate,
+      pdcOccurrences: workloadContext.pdcOccurrences,
+      peakDepartureClash: workloadContext.automaticClashes.peakSimultaneous, peakDepartureClashDate: workloadContext.automaticClashes.peakDate,
+      manualAdditionalDemand: workloadContext.manualAdditionalDemand,
+    },
+    automaticClashes: workloadContext.automaticClashes,
+    plannedMaintenance: {
+      expectedManpowerHours: workloadContext.plannedDemand.totalHours,
+      byCategory: workloadContext.plannedDemand.byCategory, byShift: workloadContext.plannedDemand.byShift,
+      taskBreakdown: workloadContext.plannedDemand.taskBreakdown,
+    },
+    unplannedWorkload: { ...workloadContext.unplannedDemand, bufferPct: workloadContext.config.unplannedBufferPct },
+    manpowerRequirement: workloadContext.explainableManpower,
+    averagePeakByShift: workloadContext.averagePeakByShift,
+    hardRuleViolations, softRuleScore,
+    optimizerUsed: true, optimizedCategories: [...optimizedCategories],
+  };
 
   if (preview) {
     return {
       preview: true, staffCount: staff.length, blockedCount: blockedUserIds.length,
       assignmentCount: assignments.length,
-      violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis,
+      violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis, manhours,
       existingRosterExists: !!existingRoster,
       regenWindow: null,
     };
@@ -976,7 +1030,7 @@ async function generateOptimizedRoster(stationId, monthKey, actor, req, options 
 
   return {
     roster, staffCount: staff.length, blockedCount: blockedUserIds.length,
-    assignmentCount: rows.length, violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis,
+    assignmentCount: rows.length, violations, advisoryGaps, flexiAssignments, manpowerByShift, analysis, manhours,
     regenWindow: null,
   };
 }

@@ -180,4 +180,29 @@ describe("generateRoster({ useOptimizer: true })", () => {
     await generateRoster("station-1", "2026-11", ACTOR, {}, { preview: true, usePatterns: true, allowPatternOverride: true });
     expect(runOptimizer).not.toHaveBeenCalled();
   });
+
+  // Regression guard for a real production incident: the Generate tab's
+  // "Explainable Workload Analysis" card reads flightWorkload/
+  // automaticClashes/plannedMaintenance/unplannedWorkload/
+  // manpowerRequirement off preview.analysis UNCONDITIONALLY whenever
+  // analysis is truthy at all — it has no per-field guard. A smaller
+  // analysis shape here (the bug actually shipped: only
+  // {hardRuleViolations, softRuleScore, optimizerUsed, optimizedCategories})
+  // doesn't show a blank section, it throws mid-render (Cannot read
+  // properties of undefined, reading 'operatingDays') and blanks the
+  // ENTIRE page — worse than any error banner, and only visible once a
+  // real request actually succeeded instead of failing earlier with a
+  // clear solver error, which is exactly what happened live.
+  it("gives the optimized preview's analysis the same full shape generateRoster's own analysis has", async () => {
+    const result = await generateRoster("station-1", "2026-11", ACTOR, {}, { useOptimizer: true, preview: true });
+    for (const key of [
+      "demandSource", "demandReason", "flightScheduleFallback", "flightWorkload",
+      "automaticClashes", "plannedMaintenance", "unplannedWorkload",
+      "manpowerRequirement", "averagePeakByShift", "hardRuleViolations", "softRuleScore",
+    ]) {
+      expect(result.analysis).toHaveProperty(key);
+    }
+    expect(result.analysis.flightWorkload).toHaveProperty("operatingDays");
+    expect(result.manhours).toEqual({ expected: expect.anything(), available: expect.anything() });
+  });
 });
