@@ -68,11 +68,28 @@ function runOptimizer(input) {
     let stdout = "";
     let stderr = "";
     let settled = false;
+    const startedAt = Date.now();
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       proc.kill("SIGKILL");
-      reject(new OptimizerUnavailableError("The optimizer did not finish within the time budget."));
+      // Self-diagnosing on purpose: round-tripping a screenshot of the
+      // frontend's generic error, then a screenshot of Render's log tab,
+      // takes real back-and-forth — put the facts that actually
+      // distinguish "genuinely still computing" from "hung before
+      // producing anything" directly in the one message the whole chain
+      // (errorHandler.js's logger.error, and the UI banner) ends up
+      // showing, as a plain-English sentence the user can read as-is or
+      // paste back verbatim rather than a raw log dump.
+      const elapsedS = ((Date.now() - startedAt) / 1000).toFixed(1);
+      const stdoutNote = stdout.trim()
+        ? ` ${stdout.length} byte(s) of output had already arrived (${JSON.stringify(stdout.slice(0, 200))}...) — it was mid-write, not hung.`
+        : " no output had arrived at all yet — it never even got as far as printing a result, not just a slow solve.";
+      reject(new OptimizerUnavailableError(
+        `The optimizer did not finish within the time budget (killed after ${elapsedS}s wall-clock, ` +
+        `budget was ${SOLVER_BUDGET_SECONDS}s + 10s buffer, OPTIMIZER_SEARCH_WORKERS=${process.env.OPTIMIZER_SEARCH_WORKERS || "0 (default)"}` +
+        `, OPTIMIZER_MAX_MEMORY_MB=${MAX_MEMORY_MB}).${stdoutNote}`
+      ));
     }, SPAWN_TIMEOUT_MS);
 
     proc.stdout.on("data", chunk => { stdout += chunk; });
