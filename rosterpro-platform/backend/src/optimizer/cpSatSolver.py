@@ -88,12 +88,23 @@ MAX_SOLVE_SECONDS = float(os.environ.get("OPTIMIZER_MAX_SOLVE_SECONDS", "30"))
 # its own thread-local virtual address space regardless of real usage —
 # confirmed directly against Render's free web-service plan: 0 (auto)
 # aborted (SIGABRT, virtual-memory reservation, not real RAM — actual
-# resident memory stayed under 200MB throughout). Pinning to 1 avoided
-# the crash but then only reached FEASIBLE after the full time budget on
-# real data — too few workers for CP-SAT's portfolio search to perform
-# well. render.yaml now pins this to a fixed 4 instead: fast (OPTIMAL in
-# ~2s) and memory-safe in every local test, on the theory that it was
-# specifically "auto" overshooting, not a fixed worker count in general.
+# resident memory stayed under 200MB throughout). Pinning to 4 avoided
+# that crash and solved fast in every local test, but confirmed directly
+# on Render itself (twice, with this file's own phase-timing log as
+# evidence) that solver.Solve() simply never returns at all within the
+# full budget there — gets through model-building in under a second,
+# then nothing, well past its own stated deadline. Never reproduced
+# locally despite directly testing CPU oversubscription (1 real core via
+# taskset, throttled via cgroup) — most likely CP-SAT's own deadline
+# check gets starved under whatever Render's real CPU allocation is,
+# well below the 4 cores available here. render.yaml now pins this back
+# to 1: the only setting that has reliably respected its own deadline in
+# every test here, and — now that the hint below is seeded from the
+# existing heuristic's own output instead of "everyone O" — 1 worker
+# performs within noise of 2 or 4 (confirmed directly, several runs, real
+# hint, real 33-staff/4-category scale: all land in the same ~30-35
+# unmet-slot range). The good hint does the heavy lifting now, not the
+# thread count, so reliability can win without much of a quality cost.
 # This code default stays 0 for environments without that quirk.
 NUM_SEARCH_WORKERS = int(os.environ.get("OPTIMIZER_SEARCH_WORKERS", "0"))
 

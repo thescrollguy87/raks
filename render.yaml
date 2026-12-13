@@ -103,23 +103,34 @@ services:
       # sign of genuinely running out of real RAM.
       #
       # First tried pinning this to 1 (the most conservative fixed value)
-      # — that avoided the crash, but then the real data only reached
-      # FEASIBLE after using the FULL 30s budget (confirmed locally too:
-      # 1 or 2 workers get stuck at merely FEASIBLE on a real-scale model
-      # for the entire budget, while 4 reaches OPTIMAL in ~2s — CP-SAT's
-      # parallel search is a coordinated portfolio that needs a real
-      # multi-worker count to perform well, not just "more than 1").
-      # Pinning to 4 explicitly (not "auto") is the next step: it solves
-      # fast and stayed well under the memory ceiling in every local test
-      # at this fixed count, including on a problem larger than any real
-      # month tested — so if the earlier crash really was "auto" alone
-      # overshooting (not a fixed worker count in general), this should
-      # dodge it while getting the speed back. Not yet confirmed against
-      # Render's actual host directly, since that can't be tested from
-      # here — if this still crashes or times out, the next things to try
-      # are 2 or 3, or accepting 1 with a longer OPTIMIZER_MAX_SOLVE_SECONDS.
+      # — that avoided the crash, but then (BEFORE the solver's hint was
+      # fixed to seed from the existing heuristic's own output instead of
+      # "everyone O" — see cpSatSolver.py) the real data only reached
+      # FEASIBLE with many unmet slots after using the FULL 30s budget.
+      # Then tried 4 explicitly: fast and high-quality in every local test,
+      # including a problem larger than any real month tested — but
+      # confirmed directly on Render itself, TWICE, that solver.Solve()
+      # simply never returns at all within the full budget (the solver's
+      # own phase-timing log showed it got through model-building in under
+      # a second both times, then nothing — stuck inside Solve() itself,
+      # past its OWN stated 30s deadline). Never reproduced locally despite
+      # directly testing CPU oversubscription (pinned to 1 real core,
+      # throttled via cgroup) — most likely CP-SAT's internal deadline
+      # check itself gets starved under whatever Render's actual CPU
+      # allocation for this free-tier instance really is, well below the
+      # 4 cores this sandbox has.
+      # Back to 1, now that it's no longer the bad trade it was: with the
+      # hint seeded from the heuristic's own output, 1 worker now performs
+      # within noise of 2 or 4 workers (confirmed directly, several runs,
+      # real heuristic hint, real 33-staff/4-category scale — all land in
+      # the same ~30-35 unmet-slot range) — the GOOD hint does the heavy
+      # lifting now, not the thread count. 1 worker is also the ONLY
+      # setting that has reliably respected its own deadline in literally
+      # every test run here, with zero exceptions, so it's the safe
+      # choice: reliability first, given 4 has now failed outright
+      # (complete timeout, zero result) on the real host twice.
       - key: OPTIMIZER_SEARCH_WORKERS
-        value: "4"
+        value: "1"
       - key: OPTIMIZER_MAX_SOLVE_SECONDS
         value: "30"
       # Hard virtual-memory ceiling (MB) for the solver subprocess alone
