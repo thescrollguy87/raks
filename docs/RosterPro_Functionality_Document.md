@@ -207,63 +207,135 @@ A realistic month-to-month sequence for a Station Manager or Line Maintenance Ma
 
 ## 7. Screens
 
-Each screen below lists its purpose and key actions. *(Screenshot placeholder — to be added separately for every screen listed.)*
+Each screen below lists its purpose and key actions, with a screenshot from a demo station seeded with sample data (staff IDs S01–S12; no real names, employee numbers, or company data appear anywhere in this document).
 
 ### Auto Generator
 
 A single page with its own internal tab bar, holding essentially the whole roster-setup workflow in one place:
 
 - **Shift Definitions** — define every shift code the station uses (code, name, start/end time, break, type, colour), add/delete codes; type must be set correctly (for example Night shifts typed "night," not "duty") or rest-gap/no-night rules won't recognize them.
+
+![Auto Generator — Shift Definitions tab](screenshots/04-auto-generator-shift-definitions.jpg)
 - **Shift Patterns** — define named recurring cycles (for example "MMAANNOO"); add/delete a pattern.
+
+![Auto Generator — Shift Patterns tab](screenshots/05-auto-generator-shift-patterns.jpg)
 - **Staff Allocation** — assign each staff member to a pattern and a cycle start day (or leave as "MANUAL" for the default rotation); an "Auto-Allocate" button can do this for everyone at once.
+
+![Auto Generator — Staff Allocation tab](screenshots/06-auto-generator-staff-allocation.jpg)
 - **Leave/Trainings** — add/edit a leave, training, or deputation entry for a staff member over a date range; the generator blocks those exact days.
+
+![Auto Generator — Leave/Trainings tab](screenshots/07-auto-generator-leave-trainings.jpg)
 - **Flight Schedule** — import/view the month's Turn Report; this is the same import feature as the standalone Flight Schedule screen, without that screen's departure-allocation step (see below).
+
+![Auto Generator — Flight Schedule tab](screenshots/08-auto-generator-flight-schedule-tab.jpg)
 - **Workload Config** — set standard shift durations, staffing ratios, and task-master entries (planned/unplanned workload sources) the generator reads from.
+
+![Auto Generator — Workload Config tab](screenshots/09-auto-generator-workload-config.jpg)
 - **Rule Builder** — define custom Workload Rules (hard or soft) and **Staff Groups** (named sets of staff a rule can target) — this is where Staff Groups are actually managed, not a separate screen.
+
+![Auto Generator — Rule Builder tab](screenshots/10-auto-generator-rule-builder.jpg)
 - **Generate** — pick a month, toggle "Apply leave entries" / "Continue from Previous Roster" and the AOG buffer, choose one of the four generation modes, click "▶ Run Workload Analysis" (optional, read-only) or "Calculate & Generate Roster," review the gap summary and Soft Rule Optimization Score, then click "Apply → Open Shift Roster" to commit and jump straight to the grid.
+
+![Auto Generator — Generate tab, with the Mandatory Minimum Coverage table](screenshots/11-auto-generator-generate.jpg)
 
 ### Roster
 
 - **Dashboard** — review KPI tiles (Total Staff, Total Flights, On Duty Today, Compliance Alerts, qualification-expiry counts, Staff Blocked) — several are clickable shortcuts to the relevant screen — plus Man-Hours, Leave Balance, Roster Status, and Workload Trend widgets, and a Quick Actions tile linking to Import, Generate, Reports, or Leave.
+
+![Dashboard, showing the sample station's KPI tiles, Man-Hours summary, and Roster Status](screenshots/02-dashboard.jpg)
 - **Shift Roster** — navigate months, filter by category, switch Month/Week/Day view; click a cell to select it (or shift-click a range), double-click to edit, use copy/cut/paste across cells; use the toolbar for History (view/restore past versions), Export, Import, a Generate shortcut, Publish, and Unpublish; a violations panel at the bottom includes a "Fix Automatically" shortcut back to Auto Generator.
+
+![Shift Roster grid for the sample station's published month](screenshots/03-shift-roster.jpg)
 - **Daily Coverage** — one page, three view buttons: **Daily** (one day's headcount vs. the Mandatory Minimum Coverage floor), **7-Day Rolling** (the same across a week), and **Rolling Hours** (each staff member's rolling 7-day hours, flagged amber/red near the fatigue limits).
+
+![Daily Coverage — Daily view](screenshots/12-daily-coverage.jpg)
 - **Coverage Analysis** — pick a month, review headcount-by-category and any "on leave all month" warnings, expand a shortfall to see exactly which days are short and a suggested cause, then download a detailed Excel report.
+
+![Coverage Analysis for the sample station's published month](screenshots/13-coverage-analysis.jpg)
 
 ### Operations
 
 - **Flight Schedule** (standalone) — pick a month, import/view the Turn Report; click a day to expand it and either auto-allocate or manually reassign the releaser/support staff for each real departure (this departure-allocation step is what distinguishes this screen from the embedded Auto Generator tab of the same name).
+
+![Flight Schedule (standalone screen)](screenshots/14-flight-schedule-standalone.jpg)
 - **Staff Registry** — browse staff by category; Add/Edit (via a form), Deactivate/Reactivate, or Delete a person; download a template, import, or export the staff list in bulk via Excel.
+
+![Staff Registry, showing the sample staff IDs S01–S12 grouped by category](screenshots/15-staff-registry.jpg)
 - **Qualifications** — filter/search staff, select one, then switch between Overview, Qualifications, Licenses, Trainings, Authorisations, and History tabs; add a new record (where permitted) and view the qualification timeline and compliance percentage.
+
+![Qualifications, Training & Authorisations screen](screenshots/16-qualifications.jpg)
 - **Leave & Absence** — **My Leave** tab: fill in leave type and dates, submit, and track/cancel your own requests. **Approvals** tab (manager roles only): approve or reject a direct report's or station's pending request, with a mandatory comment on rejection (a broader approver overriding someone else's team gets an extra confirmation step). **Team Calendar** and **Holidays** tabs are also present.
+
+![Leave & Absence — My Leave tab](screenshots/17-leave-my-leave.jpg)
+
+![Leave & Absence — Approvals tab](screenshots/18-leave-approvals.jpg)
 - **Attendance** — **My Attendance** (pick a month, view your daily punch record), **Approvals** (review/decide regularization requests), **Office Locations** (configure the geofenced areas punches are checked against), and **Register** (download the monthly attendance register) — the latter three are role-gated.
+
+![Attendance screen](screenshots/19-attendance.jpg)
 - **Punch In / Out** — mobile-only. Shows today's scheduled shift, requests GPS and camera access, shows live distance to the nearest configured location, then "Punch In" / "Punch Out" captures a GPS location and photo; punches made while offline queue locally and sync automatically.
+
+![Punch In / Out, captured in a mobile viewport (this screen blocks desktop browsers)](screenshots/36-punch.jpg)
 
 ### Reports
 
 - **Staff Reports** — two independent tools on one page: export the "BA Roster" (a Breath-Analyser on-duty list) for a date range, or pick a report type (Roster/Compliance Status/Leave Balance), a format (Excel/PDF/CSV), and either download it or email it to an address you enter.
+
+![Staff Reports screen](screenshots/20-staff-reports.jpg)
 - **Compliance Rules** — a static, read-only reference list of regulatory rules; no actions beyond reading it.
+
+![Compliance Rules reference page](screenshots/21-compliance-rules.jpg)
 - **Change History** — three tabs: **Activity Feed** (a simple chronological list), **Detailed Changes** (the real audit trail — filter by date/type/user/station, click a row to see the exact old value → new value), and **Roster Assistant** (the logged history of every question asked to the Roster Assistant chat feature, each expandable to show the answer and which backend function actually answered it).
+
+![Change History — Activity Feed tab](screenshots/22-change-history-activity.jpg)
+
+![Change History — Detailed Changes tab](screenshots/23-change-history-detailed.jpg)
+
+![Change History — Roster Assistant tab](screenshots/24-change-history-roster-assistant.jpg)
 - **Past Rosters** — browse the archive table (month, status, shift count, publish date); click "View" to jump straight to that month in the Shift Roster grid.
+
+![Past Rosters archive](screenshots/25-past-rosters.jpg)
 - **Import / Export** — four sections on one page: Shift Definitions, Monthly Roster, Employee Master (each with Download Template / Export / Import), and one-click exports for the BA Roster and PeopleStrong formats.
+
+![Import / Export screen](screenshots/26-import-export.jpg)
 
 ### Task Allocation (optional module, enabled per station)
 
 - **Task Board** — pick a date, filter by status/task type/aircraft; click "Generate Tasks" to create the day's tasks from real flights, or "Run Auto Allocation" to assign them automatically; click any task to open its assignment detail (there is no drag-and-drop in this module — every assignment goes through that detail view, where you can Assign, Override & Assign with a typed reason, Reallocate, or Cancel).
+
+![Task Allocation — Task Board](screenshots/27-task-allocation-board.jpg)
 - **Unassigned Tasks** — for each task with no eligible staff, click "Why?" to see which candidates were considered and why each failed, or assign manually via the same detail view.
+
+![Task Allocation — Unassigned Tasks](screenshots/28-task-allocation-unassigned.jpg)
 - **Conflicts** — a read-only, re-scannable list of detected conflicts (double-booking, missing qualification, travel-time, deadline, resource shortage), each marked Blocking or Warning; resolving happens back on the Task Board.
+
+![Task Allocation — Conflicts](screenshots/29-task-allocation-conflicts.jpg)
 - **Allocation History** — three tabs: **Event History** (every assign/reassign/override/cancel), **Allocation Runs** (each batch run's processed/assigned/unassigned/conflict counts), and **What-If Simulation** (role-gated: enter a staff member and date, simulate what reassigning their tasks would look like, then confirm to actually apply it, or discard the preview).
+
+![Task Allocation — Allocation History](screenshots/30-task-allocation-history.jpg)
 - **Settings** — four tabs: Allocation Rules (how a flight becomes tasks), Optimizer Weights (the scoring engine's priorities), Travel Time Matrix, and Flight Instances.
+
+![Task Allocation — Settings](screenshots/31-task-allocation-settings.jpg)
 
 ### Admin
 
 - **Tenants** *(Platform Administrator only)* — browse every airline customer; "Add Airline" or "Edit" a tenant via a form.
+
+![Tenants screen](screenshots/32-tenants.jpg)
 - **Billing** *(Airline Administrator only)* — review subscription status and charge history; add or update a payment method via an embedded checkout; if the account has gone read-only after a failed charge, every other screen stays viewable but nothing can be created, edited, or deleted until payment is resolved here.
+
+![Billing screen](screenshots/35-billing.jpg)
 - **My Account** — a read-only profile summary (name, email, designation, station, roles) and a "Request account deletion" flow (routed to a station admin to action, never instant). **Correction to an earlier draft of this document:** this screen does **not** currently offer password-change or MFA setup, even though the backend has the endpoints for both — flagged as a gap below.
+
+![My Account screen](screenshots/33-my-account.jpg)
 
 ### Other
 
 - **Flights** — a "today's flights" list, reachable from other screens rather than the main navigation.
+
+![Flights screen](screenshots/34-flights.jpg)
 - **Login** — email + password, plus a 6-digit code field if MFA is already enabled on the account. A "Forgot password?" link is present but **currently points to a page that doesn't exist in this build** — flagged as a gap below.
+
+![Login screen](screenshots/01-login.jpg)
 
 **Known gaps surfaced by this review (not previously documented):**
 - There is no screen anywhere in the app for a user to turn MFA on for their own account, or to change their own password — both exist on the backend but aren't exposed in the frontend yet.
