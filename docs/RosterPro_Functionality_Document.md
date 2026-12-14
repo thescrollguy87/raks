@@ -153,7 +153,45 @@ RosterPro's roster generator enforces a consistent set of rules regardless of wh
 
 ---
 
-## 5. Typical Workflow
+## 5. Workload & Compliance Calculation Logic
+
+Section 4 covers *which rules* the roster generator enforces. This section covers *how the underlying numbers are actually calculated* — the workload-demand engine behind the Mandatory Minimum Coverage comparisons, the Manpower Plan, and the Dashboard's compliance alerts. Every figure below is the real formula used, not a simplified approximation — with the station-adjustable settings named so an admin knows exactly which dial changes which number.
+
+### 5.1 How staffing demand is calculated
+
+**Transit demand.** A flight's ground time (arrival to its next departure) classifies it as "Transit" if that ground time is 120 minutes or less (the "Transit vs PDC Threshold," itself adjustable per station). If a flight's ground time isn't known, a default Transit duration of 40 minutes is assumed. For each shift, the system finds the **busiest simultaneous moment** across the day — not a simple count of flights — and converts that peak into a headcount using three station-adjustable ratios: by default, 1 B1 engineer per 4 simultaneous movements, 1 Certifying Mechanic (CM) per 1 movement, and 1 NCS/Technician per 1 movement (each rounded up). B1 and CM share the same demand pool — B1's own required headcount absorbs as much of the concurrency as it can first, and only the remainder needs a CM.
+
+**PDC (Pre-Departure Check) demand.** Any flight with ground time over 120 minutes is classified as "PDC" instead — a flight is always one or the other, never both. A PDC's workload window runs for a station-adjustable 60 minutes immediately before its scheduled departure. PDC and Transit events are combined into the same peak-concurrency calculation per shift, so PDC demand drives the same B1/CM/NCS ratios above — there is no separate PDC-specific ratio.
+
+**Automatic departure clashes.** Two or more departures count as "clashing" if they fall within a station-adjustable 60-minute window of each other (each departure gets a ±30-minute window; overlapping windows count as simultaneous). On a clash day, the system requires NCS headcount to be at least the clash count, and combined B1+CM headcount to be at least the clash count — layered on top of the ordinary concurrency figure as a floor, not simply added to it.
+
+**Planned maintenance workload.** Each configured maintenance task (a "Task Master" entry — for example a Weekly Check or a Wheel Change) contributes monthly hours as: its frequency (per month, per week, or per real operating day) × its average duration × the headcount it requires per staff category. Those hours are spread across the task's own **Preferred Shift** if one is set — only a task explicitly marked "Any" shift is split evenly across Morning/Afternoon/Night. The monthly total is averaged across the days in the month and divided by an assumed 8-hour shift to arrive at a per-day, per-shift headcount, which is then compared against (never simply added to) the Mandatory Minimum Coverage floor — the higher of the two wins, since the floor is treated as already covering ordinary recurring workload.
+
+**Unplanned workload.** Configurable per station as one of three methods: "frequency" (the default — the same calculation as planned maintenance, using an average-occurrences-per-month figure instead of a fixed schedule), "manpower hours" (a flat configured hours allowance per category), or "both" (the two added together). On top of whichever total applies, a buffer percentage (20% by default) is added per category, scaled to that category's own planned-hours total — a category with no planned hours gets no buffer. These hours are spread evenly across Morning/Afternoon/Night, since unplanned work has no "preferred shift" concept.
+
+**AOG (Aircraft on Ground) buffer.** Entered per generation run (not a saved station setting): a buffer of N days is treated as N × 24 hours of round-the-clock extra coverage for the month, converted into a per-shift headcount by dividing by the days in the month and by an 8-hour shift. It is applied identically across all four categories (B1/B2/CM/NCS) and added on top of the station's own configured buffer — always additive, never folded into any of the floors above.
+
+**Average vs. Peak Day.** Shown side by side specifically so a planner can see how far apart "typical" and "worst case" really are for their station. The "Average" figure is the typical day's demand; the "Peak" figure is the single real day in the month whose combined B1+CM+NCS demand is highest — all three category numbers shown for that peak row come from that same one day, not each category's own separate worst day.
+
+### 5.2 Expected vs. available man-hours
+
+**Expected man-hours** are calculated as the per-day, per-shift, per-category headcount demand described above (whichever source wins under the comparison rules) multiplied by that shift's real net hours — taken from the station's actual configured shift start/end time minus its break, never a flat assumption — summed across the whole month.
+
+**Available man-hours** are calculated from the real generated or published roster: only shifts whose shift-code type is "duty" or "night" count (an Off, Leave, or General-type code contributes nothing); hours use that same real net-hours calculation; and only the B1, B2, CM, and NCS categories are counted. **STO is deliberately excluded** — STO sits outside this app's whole mandatory-coverage/workload-demand system, so there is no "expected" figure to compare an STO total against in the first place.
+
+### 5.3 Qualification-expiry blocking
+
+A staff member becomes "blocked" from being scheduled the moment **any single one** of their compliance records — a Qualification, License, Training, or Authorization, with no distinction between the four — has an expiry date earlier than the current date. There is no grace period: blocking is exact to the moment of expiry, not a buffer of a few days. There is also currently no way to mark a particular qualification/license/training as "optional" — every record a person holds is treated as equally required, so one expired Training record blocks exactly the same way one expired License does.
+
+Blocking is decided fresh each time a roster generation run actually happens, as a single snapshot at that moment — not calculated day-by-day against the real expiry date within the month. In practice: generating a month's roster *before* someone's mid-month expiry schedules them normally throughout, since the system has no way to know in advance; regenerating that same month *after* the expiry date blocks them for every day being regenerated, including days before the expiry date — not just the days from expiry onward. A blocked staff member is never pulled onto any shift, mandatory or advisory, until the record is renewed and the roster is regenerated again. This is visible on the Dashboard's "Staff Blocked" tile and on the Shift Roster grid, which flags each blocked person with the specific expired record causing it.
+
+### 5.4 Compliance alerts (Dashboard)
+
+The Dashboard's qualification-expiry warnings use a fixed 30-day window: a record is flagged "Expiring" if its expiry date is within the next 30 days but hasn't passed yet, and "Expired" if it already has. There are only these two states — no separate 7-day-or-sooner tier. This 30-day figure is a fixed value in the current build, not an adjustable per-station setting. These alerts are computed from the exact same expiry data that drives the blocking logic in Section 5.3 — it is one underlying system, not two separate ones. The static Compliance Rules reference page (Section 7) is **not connected** to this alerting at all; it is purely informational reading material, unrelated to any staff member's actual stored expiry dates.
+
+---
+
+## 6. Typical Workflow
 
 A realistic month-to-month sequence for a Station Manager or Line Maintenance Manager. The first six steps can all be done without leaving the Auto Generator screen, since it holds its own tabs for most of the setup:
 
@@ -167,7 +205,7 @@ A realistic month-to-month sequence for a Station Manager or Line Maintenance Ma
 
 ---
 
-## 6. Screens
+## 7. Screens
 
 Each screen below lists its purpose and key actions. *(Screenshot placeholder — to be added separately for every screen listed.)*
 
@@ -233,7 +271,7 @@ A single page with its own internal tab bar, holding essentially the whole roste
 
 ---
 
-## 7. Technical Overview
+## 8. Technical Overview
 
 In plain terms, RosterPro is built from three parts that work together:
 
@@ -272,7 +310,7 @@ In plain words: a user's browser talks only to the frontend; the frontend talks 
 
 ---
 
-## 8. Data
+## 9. Data
 
 This section describes, in plain language, the categories of data RosterPro stores — not a field-by-field schema.
 
@@ -298,13 +336,13 @@ This section describes, in plain language, the categories of data RosterPro stor
 
 **Billing data.** An airline's subscription status and billing history, linked to a third-party payment provider — RosterPro itself does not store full card details.
 
-**Where it's stored.** All of the above lives in the single PostgreSQL database described in Section 7, hosted on Render, with the exception of uploaded document files (qualification/license certificates and similar), which are stored in a separate file-storage service rather than the database itself.
+**Where it's stored.** All of the above lives in the single PostgreSQL database described in Section 8, hosted on Render, with the exception of uploaded document files (qualification/license certificates and similar), which are stored in a separate file-storage service rather than the database itself.
 
 **What personal data is held.** In summary: names, contact details, employee IDs, department/role information, login credentials (hashed, not readable), leave reasons, license/qualification numbers and expiry dates, and — for anyone using the Attendance feature — GPS location and a photo per punch. Anyone with a genuine "right to be forgotten" request can submit one through their own My Account screen; it is routed to a human to action rather than being automatically deleted on submission.
 
 ---
 
-## 9. Security
+## 10. Security
 
 The table below reflects what currently exists in the code, written plainly, including honest gaps — this is meant for an internal evaluation, not a marketing summary.
 
@@ -326,7 +364,7 @@ The table below reflects what currently exists in the code, written plainly, inc
 
 ---
 
-## 10. Integrations
+## 11. Integrations
 
 **What RosterPro connects to today:**
 - A third-party payment provider, for airline subscription billing.
@@ -342,11 +380,11 @@ None of the above three are built into the current codebase; they are noted here
 
 ---
 
-## 11. Known Limitations and Planned Improvements
+## 12. Known Limitations and Planned Improvements
 
 - **"Try Optimized" roster mode is still experimental.** It does not yet respect named staff rotation patterns, cannot yet regenerate only part of a month, can take noticeably longer to run than the other three modes, and its result quality can still vary somewhat between runs on a particularly difficult month. It is clearly labelled "Experimental" in the interface for this reason.
-- **No automated dependency-vulnerability scanning** is currently in place (see Section 9).
-- **No documented backup/retention policy** specific to this application exists beyond whatever the hosting provider's database plan provides by default (see Section 9).
+- **No automated dependency-vulnerability scanning** is currently in place (see Section 10).
+- **No documented backup/retention policy** specific to this application exists beyond whatever the hosting provider's database plan provides by default (see Section 10).
 - **No frontend screen exists for a user to enable two-factor login or change their own password**, even though the backend supports both — in practice this means almost no account can have two-factor turned on today despite it existing at the code level.
 - **The Login screen's "Forgot password?" link points to a page that doesn't exist** in the current build.
 - **The Holidays feature is informational only** and is not currently read by the roster generator.
@@ -354,7 +392,7 @@ None of the above three are built into the current codebase; they are noted here
 
 ---
 
-## 12. Dependencies and Licences
+## 13. Dependencies and Licences
 
 The table below lists the main, recognizable software libraries RosterPro is built on (not every minor supporting library), and the licence type each is published under.
 
